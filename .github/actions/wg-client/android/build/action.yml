@@ -187,7 +187,6 @@ runs:
 
         rm -f "$OUTPUT_DIR"/*.apk "$OUTPUT_DIR"/*.aab
 
-
         # --------------------------------------------------
         # 2. Cocos Creator Build
         # --------------------------------------------------
@@ -265,6 +264,12 @@ runs:
         mkdir -p "$OUTPUT_DIR"
         OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
 
+        # Convert Git Bash path to Windows path
+        OUTPUT_DIR_WIN="$(cygpath -w "$OUTPUT_DIR")"
+
+        echo "Linux-style path: $OUTPUT_DIR"
+        echo "Windows path: $OUTPUT_DIR_WIN"
+
         # --------------------------------------------------
         # 8. Gradle build
         # --------------------------------------------------
@@ -305,7 +310,7 @@ runs:
         # --------------------------------------------------
 
         echo "project_name=$PROJECT_NAME" >> "$GITHUB_OUTPUT"
-        echo "output_dir=$OUTPUT_DIR" >> "$GITHUB_OUTPUT"
+        echo "output_dir=$OUTPUT_DIR_WIN" >> "$GITHUB_OUTPUT"
 
         echo "Build artifacts:"
         ls -lh "$OUTPUT_DIR"
