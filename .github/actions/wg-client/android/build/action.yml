@@ -1,0 +1,365 @@
+name: Build Android Client
+description: Build the Cocos Creator google-play client and upload the build artifact
+
+inputs:
+  branch:
+    description: Branch to check out and build
+    required: true
+  build_env:
+    description: "Target build environment"
+    required: true
+  debug:
+    description: "Build in debug mode (true/false)"
+    required: true
+  extra_build_config:
+    description: "Extra build config"
+    required: true
+  app_version:
+    description: "Application version (semantic version, e.g. 1.2.3)"
+    required: true
+  client_dir:
+    description: "Path to the client, relative to the repo root"
+    required: true
+  app_config_url:
+    description: "URL of the app-config service"
+    required: true
+
+outputs:
+  image_tag:
+    description: "Full image tag of the built client image"
+    value: ${{ steps.env.outputs.image_tag }}
+  bundle_artifact_name:
+    description: "Name of the uploaded workflow artifact containing the build output, or empty if no bundle files were produced"
+    value: ${{ steps.bundle_output.outputs.bundle_artifact_name }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve the branch's head sha
+      id: resolve-branch-head
+      uses: gf-game/.github/.github/actions/util/resolve-branch-head-sha@3b517fdb57421cfb430ef727cfec2967fe091682
+      with:
+        branch: ${{ inputs.branch }}
+        token: ${{ github.token }}
+
+    - name: Check out repository
+      uses: actions/checkout@v6.0.3
+      with:
+        ref: ${{ steps.resolve-branch-head.outputs.sha }}
+        persist-credentials: false
+        clean: false
+        lfs: true
+
+    - name: Clean workspace (preserve build caches)
+      shell: bash
+      working-directory: ${{ inputs.client_dir }}
+      run: git clean -ffdx -e library -e temp -e node_modules
+
+    - name: Install dependencies
+      shell: bash
+      working-directory: ${{ inputs.client_dir }}
+      env:
+        NODE_AUTH_TOKEN: ${{ github.token }}
+      run: |
+        # Point npm at a job-scoped npmrc so the token never lands in a file on the runner.
+        # The single quotes keep ${NODE_AUTH_TOKEN} literal; npm expands it at runtime.
+        npmrc="$RUNNER_TEMP/.npmrc"
+        printf '%s\n' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' > "$npmrc"
+        NPM_CONFIG_USERCONFIG="$npmrc" npm ci
+
+    - name: Compute env variables
+      id: env
+      shell: bash
+      working-directory: ${{ inputs.client_dir }}
+      env:
+        PLATFORM: google-play
+        BRANCH_SHA: ${{ steps.resolve-branch-head.outputs.sha }}
+        BUILD_ENV: ${{ inputs.build_env }}
+        CLIENT_DIR: ${{ inputs.client_dir }}
+        SEMVER_LIB: ${{ github.action_path }}/../../../util/bash-libs/semver.sh
+        STRING_LIB: ${{ github.action_path }}/../../../util/bash-libs/string.sh
+      run: |
+        source "$SEMVER_LIB"
+        source "$STRING_LIB"
+
+        short_sha="${BRANCH_SHA:0:7}"
+        build_env_slug="$(slugify BUILD_ENV)"
+        image_tag="$PLATFORM-$build_env_slug-$short_sha"
+        cocos_version="$(jq -r '.creator.version' package.json)"
+        validate_semver cocos_version
+
+        #echo "registry=$REGISTRY" >> "$GITHUB_OUTPUT"
+        echo "platform=$PLATFORM" >> "$GITHUB_OUTPUT"
+        echo "build_env_slug=$build_env_slug" >> "$GITHUB_OUTPUT"
+        echo "image_tag=$image_tag" >> "$GITHUB_OUTPUT"
+        echo "bundle_artifact_name=$PLATFORM-$build_env_slug-bundle" >> "$GITHUB_OUTPUT"
+        echo "build_path=$CLIENT_DIR/build" >> "$GITHUB_OUTPUT"
+        echo "build_config_path=$CLIENT_DIR/build-config.json" >> "$GITHUB_OUTPUT"
+        echo "build_config_artifact_name=$PLATFORM-$build_env_slug-build-config" >> "$GITHUB_OUTPUT"
+        echo "build_log_path=$CLIENT_DIR/build.log" >> "$GITHUB_OUTPUT"
+        echo "build_log_artifact_name=$PLATFORM-$build_env_slug-build-log" >> "$GITHUB_OUTPUT"
+        echo "remote_bundle_dir=$CLIENT_DIR/build/$PLATFORM/remote" >> "$GITHUB_OUTPUT"
+        echo "cocos_version=$cocos_version" >> "$GITHUB_OUTPUT"
+        echo "cocos_exe=C:\\ProgramData\\cocos\\editors\\Creator\\$cocos_version\\CocosCreator.exe" >> "$GITHUB_OUTPUT"
+
+    - name: Resolve app SN
+      id: app_sn
+      uses: gf-game/.github/.github/actions/util/resolve-app-sn@cd925815cc2ea31c72f036289df7e7ca87bc8e23
+      with:
+        repository: ${{ github.repository }}
+        branch: ${{ steps.resolve-branch-head.outputs.branch_name }}
+        cocos-version: ${{ steps.env.outputs.cocos_version }}
+        platform: ${{ steps.env.outputs.platform }}
+        app-version: ${{ inputs.app_version }}
+
+    - name: Create Cocos build config
+      id: build_config
+      shell: bash
+      env:
+        DEBUG: ${{ inputs.debug }}
+        PLATFORM: ${{ steps.env.outputs.platform }}
+        EXTRA_BUILD_CONFIG: ${{ inputs.extra_build_config }}
+        BUILD_PATH: ${{ steps.env.outputs.build_path }}
+        BUILD_CONFIG_PATH: ${{ steps.env.outputs.build_config_path }}
+      run: |
+        jq -n \
+          --arg platform "$PLATFORM" \
+          --arg debug "$(printf '%s' "$DEBUG" | tr '[:upper:]' '[:lower:]')" \
+          --arg build_path "$BUILD_PATH" \
+          --argjson extra "$EXTRA_BUILD_CONFIG" \
+          '{
+            platform: $platform,
+            debug: $debug,
+            buildPath: $build_path
+          } * $extra' > "$BUILD_CONFIG_PATH"
+
+    - name: Upload Cocos build config
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.env.outputs.build_config_artifact_name }}
+        path: ${{ steps.env.outputs.build_config_path }}
+        if-no-files-found: error
+        retention-days: 7
+
+    - name: Resolve AppInfo
+      id: app_info
+      uses: gf-game/.github/.github/actions/wg-client/resolve-app-info@c8a8506fa92e14d4bba0131433473426575ada9a
+      with:
+        app-sn: ${{ steps.app_sn.outputs.value }}
+        app-version: ${{ inputs.app_version }}
+        commit-sha: ${{ steps.resolve-branch-head.outputs.sha }}
+        app-config-url: ${{ inputs.app_config_url }}
+
+    - name: Save AppInfo
+      shell: bash
+      env:
+        PROJECT_PATH: ${{ inputs.client_dir }}
+        APP_INFO: ${{ steps.app_info.outputs.value }}
+      run: |
+        app_info_dir="$PROJECT_PATH/assets/app-info"
+        mkdir -p "$app_info_dir"
+
+        # -e fails the step if APP_INFO is empty instead of writing an empty file.
+        printf '%s\n' "$APP_INFO" | jq -e . > "$app_info_dir/app-info.json"
+
+        cat "$app_info_dir/app-info.json"
+
+    - name: Build with Cocos Creator CLI
+      id: cocos_build
+      shell: bash
+      env:
+        COCOS_EXE: ${{ steps.env.outputs.cocos_exe }}
+        PROJECT_PATH: ${{ inputs.client_dir }}
+        BUILD_CONFIG_PATH: ${{ steps.env.outputs.build_config_path }}
+        BUILD_LOG_PATH: ${{ steps.env.outputs.build_log_path }}
+        BUILD_PATH: ${{ steps.env.outputs.build_path }}
+        PLATFORM: ${{ steps.env.outputs.platform }}
+        IMAGE_TAG: ${{ steps.env.outputs.image_tag }}
+      run: |
+        set -euo pipefail
+
+        PROJ_DIR="$BUILD_PATH/$PLATFORM/proj"
+        OUTPUT_DIR="$BUILD_PATH/$PLATFORM/artifacts"
+
+        # --------------------------------------------------
+        # 1. Clean previous copied APK / AAB
+        # --------------------------------------------------
+
+        rm -f "$OUTPUT_DIR"/*.apk "$OUTPUT_DIR"/*.aab
+
+
+        # --------------------------------------------------
+        # 2. Cocos Creator Build
+        # --------------------------------------------------
+
+        set +e
+        "$COCOS_EXE" \
+          --verbose \
+          --project "$PROJECT_PATH" \
+          --build "configPath=$BUILD_CONFIG_PATH" \
+          2>&1 | tee "$BUILD_LOG_PATH"
+
+        exit_code=${PIPESTATUS[0]}
+        set -e
+
+        echo "exit_code=$exit_code" >> "$GITHUB_OUTPUT"
+
+        if [ "$exit_code" != "36" ]; then
+          echo "::error::Cocos Creator build failed with exit code $exit_code"
+          exit 1
+        fi
+
+        # --------------------------------------------------
+        # 3. Resolve absolute project path
+        # --------------------------------------------------
+
+        if [ ! -d "$PROJ_DIR" ]; then
+          echo "::error::Gradle project directory not found: $PROJ_DIR"
+          exit 1
+        fi
+
+        PROJ_DIR="$(cd "$PROJ_DIR" && pwd -P)"
+
+        # --------------------------------------------------
+        # 4. Get Gradle project name
+        # --------------------------------------------------
+
+        SETTINGS_FILE="$PROJ_DIR/settings.gradle"
+
+        if [ ! -f "$SETTINGS_FILE" ]; then
+          echo "::error::settings.gradle not found: $SETTINGS_FILE"
+          exit 1
+        fi
+
+        PROJECT_NAME=$(sed -n \
+          's/^[[:space:]]*rootProject\.name[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' \
+          "$SETTINGS_FILE" | head -n 1)
+
+        if [ -z "$PROJECT_NAME" ]; then
+          echo "::error::Cannot find rootProject.name"
+          exit 1
+        fi
+
+        echo "Project: $PROJECT_NAME"
+
+        # --------------------------------------------------
+        # 5. Define native output paths
+        # --------------------------------------------------
+
+        APK_DIR="$PROJ_DIR/build/$PROJECT_NAME/outputs/apk/release"
+        AAB_DIR="$PROJ_DIR/build/$PROJECT_NAME/outputs/bundle/release"
+
+        APK="$APK_DIR/$PROJECT_NAME-release.apk"
+        AAB="$AAB_DIR/$PROJECT_NAME-release.aab"
+
+        # --------------------------------------------------
+        # 6. Clean previous native APK / AAB
+        # --------------------------------------------------
+
+        rm -f "$APK_DIR"/*.apk "$AAB_DIR"/*.aab
+
+        # --------------------------------------------------
+        # 7. Prepare artifact directory
+        # --------------------------------------------------
+
+        mkdir -p "$OUTPUT_DIR"
+        OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
+
+        # --------------------------------------------------
+        # 8. Gradle build
+        # --------------------------------------------------
+
+        cd "$PROJ_DIR"
+
+        sed -i \
+          's/^PROP_MIN_SDK_VERSION=21\r*$/PROP_MIN_SDK_VERSION=24/' \
+          gradle.properties
+
+        ./gradlew.bat clean
+
+        ./gradlew.bat assembleRelease bundleRelease --stacktrace
+
+        # --------------------------------------------------
+        # 9. Verify native outputs
+        # --------------------------------------------------
+
+        if [ ! -f "$APK" ]; then
+          echo "::error::APK not found: $APK"
+          exit 1
+        fi
+
+        if [ ! -f "$AAB" ]; then
+          echo "::error::AAB not found: $AAB"
+          exit 1
+        fi
+
+        # --------------------------------------------------
+        # 10. Copy and rename artifacts
+        # --------------------------------------------------
+
+        cp "$APK" "$OUTPUT_DIR/${IMAGE_TAG}.apk"
+        cp "$AAB" "$OUTPUT_DIR/${IMAGE_TAG}.aab"
+
+        # --------------------------------------------------
+        # 11. Export GitHub Actions outputs
+        # --------------------------------------------------
+
+        echo "project_name=$PROJECT_NAME" >> "$GITHUB_OUTPUT"
+        echo "output_dir=$OUTPUT_DIR" >> "$GITHUB_OUTPUT"
+
+        echo "Build artifacts:"
+        ls -lh "$OUTPUT_DIR"
+
+    - name: Upload Cocos build log
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.env.outputs.build_log_artifact_name }}
+        path: ${{ steps.env.outputs.build_log_path }}
+        if-no-files-found: error
+        retention-days: 7
+
+    - name: Verify Cocos Creator build succeeded
+      if: always()
+      shell: bash
+      env:
+        PLATFORM: ${{ steps.env.outputs.platform }}
+        BUILD_EXIT_CODE: ${{ steps.cocos_build.outputs.exit_code }}
+      run: |
+        if [ "$BUILD_EXIT_CODE" != "36" ]; then
+          echo "::error::Cocos Creator build failed with exit code $BUILD_EXIT_CODE"
+          exit 1
+        fi
+        echo "Cocos Creator build succeeded for platform '$PLATFORM'."
+
+    - name: Upload Cocos build
+      id: upload_build
+      if: steps.cocos_build.outcome == 'success'
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.env.outputs.image_tag }}
+        path: ${{ steps.cocos_build.outputs.output_dir }}/*
+        if-no-files-found: error
+        retention-days: 7
+
+    - name: Upload remote bundle artifact
+      id: upload_bundle
+      uses: gf-game/.github/.github/actions/wg-client/upload-remote-bundle-artifact@2c12deffe1a0c06692c0563cdc5eb59621a69cdf
+      with:
+        artifact_name: ${{ steps.env.outputs.bundle_artifact_name }}
+        remote_bundle_dir: ${{ steps.env.outputs.remote_bundle_dir }}
+        retention-days: 7
+
+    - name: Resolve bundle artifact name output
+      id: bundle_output
+      shell: bash
+      env:
+        ARTIFACT_ID: ${{ steps.upload_bundle.outputs.artifact-id }}
+        ARTIFACT_NAME: ${{ steps.env.outputs.bundle_artifact_name }}
+      run: |
+        if [ -n "$ARTIFACT_ID" ]; then
+          echo "bundle_artifact_name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+        else
+          echo "No bundle files were found; reporting an empty bundle_artifact_name."
+          echo "bundle_artifact_name=" >> "$GITHUB_OUTPUT"
+        fi
