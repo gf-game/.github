@@ -76,7 +76,7 @@ runs:
     - name: Clean workspace (preserve build caches)
       shell: bash
       working-directory: ${{ inputs.client_dir }}
-      run: git clean -ffdx -e library -e temp -e node_modules
+      run: git clean -ffdx -e Client/library -e Client/temp -e Client/node_modules
 
     - name: Install dependencies
       shell: bash
