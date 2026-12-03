@@ -1,0 +1,121 @@
+name: Deploy app config and remote bundle on self-hosted machine
+
+on:
+  workflow_call:
+    inputs:
+      host_label:
+        description: Label of the host where this workflow deploys the web client
+        type: string
+        required: true
+      image_tag:
+        description: Tag of the docker image containing web client
+        type: string
+        required: true
+      deploy_env:
+        description: Environment this workflow is gonna deploy into
+        type: string
+        required: true
+      bundle_artifact_name:
+        description: Name of workflow artifact containing web client's remote bundles
+        type: string
+        required: true
+
+      src_repo:
+        description: "Source GitHub repository (owner/repository)"
+        type: string
+        required: true
+      src_branch:
+        description: "Resolved source branch name"
+        type: string
+        required: true
+      app_version:
+        description: "Application version"
+        type: string
+        required: true
+      app_sn:
+        description: "Resolved application serial number"
+        type: string
+        required: true
+      platform:
+        description: "Cocos build platform identifier"
+        type: string
+        required: true
+      cocos_version:
+        description: "Cocos Creator version read from package.json"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: deploy-app-config-${{ inputs.image_tag }}-${{ inputs.deploy_env }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, "${{inputs.host_label}}", Linux]
+    environment:
+      name: ${{ inputs.deploy_env }}
+      deployment: true
+    steps:
+      - name: Resolve metadata
+        id: metadata
+        uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/resolve-runtime-metadata@feature/kennyw/ci
+        with:
+          image_tag: ${{ inputs.image_tag }}
+          env_name: ${{ inputs.deploy_env }}
+          web_deploy_file_root: ${{ vars.WEB_DEPLOY_FILE_ROOT }}
+          bundle_root: ${{ vars.BUNDLE_ROOT }}
+          bundle_link_root: ${{ vars.BUNDLE_LINK_ROOT }}
+          app_config_root: ${{ vars.APP_CONFIG_ROOT }}
+          app_config_link_root: ${{ vars.APP_CONFIG_LINK_ROOT }}
+          nginx_conf_root: ${{ vars.NGINX_CONF_ROOT }}
+          portal_url: ${{ vars.PORTAL_URL }}
+          game_server_url: ${{ vars.GAME_SERVER_URL }}
+          bundle_cdn_url: ${{ vars.BUNDLE_CDN_URL }}
+          server_domain_suffix: ${{ vars.SERVER_DOMAIN_SUFFIX }}
+          app_config: ${{ vars.APP_CONFIG }}
+          nginx_server_config_template: ${{ vars.NGINX_SERVER_CONFIG_TEMPLATE }}
+
+          src_repo: ${{ inputs.src_repo }}
+          src_branch: ${{ inputs.src_branch }}
+          app_version: ${{ inputs.app_version }}
+          app_sn: ${{ inputs.app_sn }}
+          platform: ${{ inputs.platform }}
+          cocos_version: ${{ inputs.cocos_version }}
+
+      - name: Deploy bundles
+        if: inputs.bundle_artifact_name != ''
+        uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/deploy-bundle@a305e406277c2a68a2b1aeb65cd923a8bfdb33f8
+        with:
+          bundle_registry_sn: ${{ steps.metadata.outputs.bundle_registry_sn }}
+          bundle_root: ${{ steps.metadata.outputs.bundle_root }}
+          bundle_link_root: ${{ steps.metadata.outputs.bundle_link_root }}
+          bundle_artifact_name: ${{ inputs.bundle_artifact_name }}
+          repo_slug: ${{ steps.metadata.outputs.repo_slug }}
+          branch_slug: ${{ steps.metadata.outputs.branch_slug }}
+          cocos_version: ${{ steps.metadata.outputs.cocos_version }}
+          platform: ${{ steps.metadata.outputs.platform }}
+          app_version: ${{ steps.metadata.outputs.app_version }}
+          env_slug: ${{ steps.metadata.outputs.env_slug }}
+
+      - name: Deploy app config
+        uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/deploy-app-config@75de4ea9b45cf370a741e4bda1112e67fc4cff5e
+        with:
+          app_config: ${{ steps.metadata.outputs.app_config }}
+          app_config_link_root: ${{ steps.metadata.outputs.app_config_link_root }}
+          app_config_root: ${{ steps.metadata.outputs.app_config_root }}
+          app_sn: ${{ steps.metadata.outputs.app_sn }}
+          portal_url: ${{ steps.metadata.outputs.portal_url }}
+          game_server_url: ${{ steps.metadata.outputs.game_server_url }}
+          bundle_cdn_url: ${{ steps.metadata.outputs.bundle_cdn_url }}
+          bundle_artifact_name: ${{ inputs.bundle_artifact_name }}
+          bundle_registry_sn: ${{ steps.metadata.outputs.bundle_registry_sn }}
+          repo_slug: ${{ steps.metadata.outputs.repo_slug }}
+          branch_slug: ${{ steps.metadata.outputs.branch_slug }}
+          env_slug: ${{ steps.metadata.outputs.env_slug }}
+          cocos_version: ${{ steps.metadata.outputs.cocos_version }}
+          platform: ${{ steps.metadata.outputs.platform }}
+          app_version: ${{ steps.metadata.outputs.app_version }}

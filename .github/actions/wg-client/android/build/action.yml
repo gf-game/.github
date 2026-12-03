@@ -25,12 +25,35 @@ inputs:
     required: true
 
 outputs:
+  # Kept for backward compatibility. This is the build artifact name, not a Docker image tag.
   image_tag:
-    description: "Full image tag of the built client image"
+    description: "Name of the uploaded Android build artifact (APK/AAB)"
     value: ${{ steps.env.outputs.image_tag }}
   bundle_artifact_name:
-    description: "Name of the uploaded workflow artifact containing the build output, or empty if no bundle files were produced"
+    description: "Name of the uploaded workflow artifact containing the remote bundles, or empty if no bundle files were produced"
     value: ${{ steps.bundle_output.outputs.bundle_artifact_name }}
+
+  src_repo:
+    description: "Source GitHub repository (owner/repository)"
+    value: ${{ github.repository }}
+  src_branch:
+    description: "Resolved source branch name"
+    value: ${{ steps.resolve-branch-head.outputs.branch_name }}
+  src_commit_sha:
+    description: "Resolved source commit SHA used for the build"
+    value: ${{ steps.resolve-branch-head.outputs.sha }}
+  app_version:
+    description: "Application version"
+    value: ${{ inputs.app_version }}
+  app_sn:
+    description: "Resolved application serial number"
+    value: ${{ steps.app_sn.outputs.value }}
+  platform:
+    description: "Cocos build platform identifier"
+    value: ${{ steps.env.outputs.platform }}
+  cocos_version:
+    description: "Cocos Creator version read from package.json"
+    value: ${{ steps.env.outputs.cocos_version }}
 
 runs:
   using: composite
