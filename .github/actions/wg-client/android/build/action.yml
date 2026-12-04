@@ -23,6 +23,22 @@ inputs:
   app_config_url:
     description: "URL of the app-config service"
     required: true
+  keystore_base64:
+    description: "Base64-encoded Android upload keystore"
+    required: false
+  keystore_password:
+    description: "Android upload keystore password"
+    required: false
+  key_alias:
+    description: "Android upload key alias"
+    required: false
+  key_password:
+    description: "Android upload key password"
+    required: false
+  keystore_required:
+    description: "Fail if signing keystore is not provided (true/false)"
+    required: false
+    default: "false"
 
 outputs:
   # Kept for backward compatibility. This is the build artifact name, not a Docker image tag.
@@ -187,6 +203,58 @@ runs:
 
         cat "$app_info_dir/app-info.json"
 
+    - name: Setup Android signing keystore
+      id: android_keystore
+      shell: pwsh
+      env:
+        KEYSTORE_BASE64: ${{ inputs.keystore_base64 }}
+        KEYSTORE_PASSWORD: ${{ inputs.keystore_password }}
+        KEY_ALIAS: ${{ inputs.key_alias }}
+        KEY_PASSWORD: ${{ inputs.key_password }}
+        KEYSTORE_REQUIRED: ${{ inputs.keystore_required }}
+      run: |
+        $values = @(
+          $env:KEYSTORE_BASE64,
+          $env:KEYSTORE_PASSWORD,
+          $env:KEY_ALIAS,
+          $env:KEY_PASSWORD
+        )
+
+        $providedCount = @($values | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count
+
+        if ($providedCount -eq 0) {
+          if ($env:KEYSTORE_REQUIRED -eq "true") {
+            throw "Android signing keystore is required, but no keystore secrets were provided."
+          }
+
+          Write-Host "::warning::No Android keystore was provided. Release APK/AAB will be built without the configured upload key."
+          exit 0
+        }
+
+        if ($providedCount -ne 4) {
+          throw "Incomplete Android keystore configuration. Provide all four keystore inputs."
+        }
+
+        $keystorePath = Join-Path $env:RUNNER_TEMP "wg-boss-upload.jks"
+        $bytes = [Convert]::FromBase64String($env:KEYSTORE_BASE64)
+        [IO.File]::WriteAllBytes($keystorePath, $bytes)
+
+        $envLines = @(
+          "ORG_GRADLE_PROJECT_RELEASE_STORE_FILE=$keystorePath"
+          "ORG_GRADLE_PROJECT_RELEASE_STORE_PASSWORD=$env:KEYSTORE_PASSWORD"
+          "ORG_GRADLE_PROJECT_RELEASE_KEY_ALIAS=$env:KEY_ALIAS"
+          "ORG_GRADLE_PROJECT_RELEASE_KEY_PASSWORD=$env:KEY_PASSWORD"
+        )
+
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [IO.File]::AppendAllText(
+          $env:GITHUB_ENV,
+          (($envLines -join "`n") + "`n"),
+          $utf8NoBom
+        )
+
+        Write-Host "Android upload keystore prepared in RUNNER_TEMP."
+
     - name: Build with Cocos Creator CLI
       id: cocos_build
       shell: bash
@@ -337,6 +405,17 @@ runs:
 
         echo "Build artifacts:"
         ls -lh "$OUTPUT_DIR"
+
+    - name: Cleanup Android signing keystore
+      if: always()
+      shell: pwsh
+      run: |
+        $keystorePath = Join-Path $env:RUNNER_TEMP "wg-boss-upload.jks"
+
+        if (Test-Path -LiteralPath $keystorePath) {
+          Remove-Item -LiteralPath $keystorePath -Force
+          Write-Host "Android upload keystore removed."
+        }
 
     - name: Upload Cocos build log
       if: always()
