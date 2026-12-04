@@ -62,7 +62,7 @@ jobs:
     steps:
       - name: Resolve metadata
         id: metadata
-        uses: ./.github/actions/wg-client/web/self-hosted/resolve-runtime-metadata
+        uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/resolve-runtime-metadata@3fba0e0e50613b16460875dbb93e8de0953e74d0
         with:
           image_tag: ${{ inputs.image_tag }}
           env_name: ${{ inputs.deploy_env }}
