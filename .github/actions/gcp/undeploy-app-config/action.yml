@@ -1,0 +1,82 @@
+name: Undeploy web client app config from Google Cloud Storage
+description: >-
+  Undeploy all the app configs of a given repository/branch uploaded into a Google Cloud Storage bucket
+  by ../deploy-app-config, i.e. the gs://<bucket>/<app_sn> objects whose 'repo' and 'branch' custom
+  metadata match.
+  The gcloud CLI must already be installed and authenticated (e.g. by google-github-actions/auth)
+  with permission to list and delete objects in the bucket.
+
+inputs:
+  bucket:
+    description: Name of the GCS bucket holding the app configs (without the gs:// scheme)
+    required: true
+  repository:
+    description: Repository (owner/name) the apps were built from, as given to ../deploy-app-config
+    required: true
+  branch:
+    description: Bare name of the branch the apps were built from, as given to ../deploy-app-config
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Remove app config objects
+      shell: bash
+      env:
+        BUCKET: ${{ inputs.bucket }}
+        REPOSITORY: ${{ inputs.repository }}
+        BRANCH: ${{ inputs.branch }}
+        GCS_LIB: ${{ github.action_path }}/../bash-lib/gcs.sh
+      run: |
+        set -euo pipefail
+        source "${GCS_LIB}"
+
+        validate_gcs_bucket BUCKET
+        for var_name in REPOSITORY BRANCH; do
+          if [ -z "${!var_name}" ]; then
+            echo "::error::${var_name} is not set" >&2
+            exit 1
+          fi
+        done
+
+        # App configs sit at the bucket root ('*' doesn't cross '/'), named by their app SN (a sha256
+        # hex digest) and carrying the SN's components as custom metadata (see ../deploy-app-config).
+        objects_json="$(list_gcs_objects "gs://${BUCKET}/*")"
+
+        objects_tsv="$(
+          jq -r --arg repo "${REPOSITORY}" --arg branch "${BRANCH}" '
+            .[]
+            | select((.name | test("^[0-9a-f]{64}$"))
+                     and .metadata.repo == $repo
+                     and .metadata.branch == $branch)
+            | "\(.name)\t\(.generation)\t\(.metadata.cocos)/\(.metadata.platform)/\(.metadata.version)"
+          ' <<< "${objects_json}"
+        )"
+
+        if [ -z "${objects_tsv}" ]; then
+          echo "No app configs of ${REPOSITORY}@${BRANCH} in gs://${BUCKET}"
+          exit 0
+        fi
+
+        mapfile -t objects <<< "${objects_tsv}"
+
+        failed=0
+        for object in "${objects[@]}"; do
+          IFS=$'\t' read -r name generation components <<< "${object}"
+          uri="gs://${BUCKET}/${name}"
+          echo "Removing ${uri} (${REPOSITORY}@${BRANCH} ${components})"
+
+          # Only delete the generation listed above: if the app config has been redeployed since,
+          # the precondition fails and the new upload is kept.
+          if ! err="$(gcloud storage rm "${uri}" --if-generation-match="${generation}" 2>&1)"; then
+            if grep -qiE '412|pre-?condition' <<< "${err}"; then
+              echo "::warning::Kept ${uri}: it was redeployed since it was listed"
+            else
+              echo "${err}" >&2
+              echo "::error::Failed to remove ${uri}" >&2
+              failed=1
+            fi
+          fi
+        done
+
+        exit "${failed}"

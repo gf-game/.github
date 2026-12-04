@@ -1,0 +1,50 @@
+# Usage: validate_gcs_bucket VAR_NAME
+# Validate $VAR_NAME is a GCS bucket name (without the gs:// scheme),
+# see https://cloud.google.com/storage/docs/buckets#naming.
+validate_gcs_bucket() {
+    local var_name="$1"
+
+    # Guard the indirect expansion below: an invalid name is a fatal expansion error
+    # that exits the whole (non-interactive) shell instead of returning non-zero.
+    local name_pattern='^[A-Za-z_][A-Za-z0-9_]*$'
+    if [[ ! "${var_name}" =~ $name_pattern ]]; then
+        echo "::error::validate_gcs_bucket: '${var_name}' is not a valid variable name (pass the name, not the value)" >&2
+        return 1
+    fi
+
+    local value="${!var_name:-}"
+
+    local pattern='^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$'
+    if [[ ! "${value}" =~ $pattern ]]; then
+        echo "::error::validate_gcs_bucket: ${var_name}='${value}' is not a valid GCS bucket name" >&2
+        return 1
+    fi
+}
+
+# Usage: json=$(list_gcs_objects "gs://<bucket>/<wildcard>")
+# Prints the matching objects as a JSON array of GCS API object resources (with name, generation (a string),
+# metadata (the custom metadata as an object), ...), or '[]' when nothing matches.
+# '*' matches within one folder level, '**' across levels. Fails if gcloud fails for any other reason.
+list_gcs_objects() {
+    local url="$1"
+
+    local err_file out
+    err_file="$(mktemp)" || return 1
+
+    if out="$(gcloud storage objects list "${url}" --raw --format=json 2> "${err_file}")"; then
+        rm -f "${err_file}"
+        printf '%s' "${out:-[]}"
+        return 0
+    fi
+
+    # gcloud fails, rather than printing an empty list, when a wildcard matches nothing
+    if grep -q 'matched no objects' "${err_file}"; then
+        rm -f "${err_file}"
+        printf '[]'
+        return 0
+    fi
+
+    cat "${err_file}" >&2
+    rm -f "${err_file}"
+    return 1
+}
