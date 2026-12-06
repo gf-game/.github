@@ -1,10 +1,7 @@
 name: Deploy web client app config to Google Cloud Storage
 description: >-
-  Assemble the app config with the deployment urls and upload it into a Google Cloud Storage bucket.
-  The gcloud CLI must already be installed and authenticated (e.g. by google-github-actions/auth)
-  with permission to create and overwrite objects in the bucket.
-  The object is named by the app SN (see ../../util/resolve-app-sn), computed from the repository, branch,
-  cocos_version, platform and app_version inputs, which are also stored as the object's custom metadata.
+  Assemble the app config with the deployment urls and upload it into a GCS bucket, named by the app SN.
+  Requires an authenticated gcloud CLI that can write objects to the bucket.
 
 inputs:
   app_config:
@@ -13,10 +10,9 @@ inputs:
   bucket:
     description: Name of the GCS bucket to upload the app config into (without the gs:// scheme)
     required: true
-  cache_control:
-    description: Cache-Control metadata set on the uploaded objects
-    required: false
-    default: no-cache
+  app_sn:
+    description: App SN of the app whose config is deployed
+    required: true
   repository:
     description: Repository (owner/name) the app is built from, as hashed into the app SN
     required: true
@@ -38,23 +34,23 @@ inputs:
   game_server_url:
     description: URL template of the game server to add to the app config
     required: true
+  include_bundle_cdn_url:
+    description: Whether to add the bundle CDN url to the app config ('true' or 'false')
+    required: false
+    default: 'false'
   bundle_cdn_url:
-    description: URL template of the bundle CDN to add to the app config
-    required: true
-  bundle_artifact_name:
-    description: The name of bundle artifact file
-    required: true
+    description: URL template of the bundle CDN to add to the app config, required if include_bundle_cdn_url is 'true'
+    required: false
+    default: ''
   bundle_registry_sn:
-    description: Bundle registry sn
-    required: true
+    description: Bundle registry sn, required if include_bundle_cdn_url is 'true'
+    required: false
+    default: ''
   env:
     description: Name of the environment being deployed into
     required: true
 
 outputs:
-  app_sn:
-    description: App SN computed from the repository, branch, cocos_version, platform and app_version inputs
-    value: ${{ steps.resolve.outputs.app_sn }}
   object_uri:
     description: gs:// URI of the uploaded app config object
     value: ${{ steps.upload.outputs.object_uri }}
@@ -67,6 +63,7 @@ runs:
       shell: bash
       env:
         BUCKET: ${{ inputs.bucket }}
+        APP_SN: ${{ inputs.app_sn }}
         REPOSITORY: ${{ inputs.repository }}
         BRANCH: ${{ inputs.branch }}
         COCOS_VERSION: ${{ inputs.cocos_version }}
@@ -81,14 +78,16 @@ runs:
 
         validate_gcs_bucket BUCKET
 
-        # The app SN is made of the components that become the object's metadata, so the two always
-        # agree. It is a sha256 hex digest, so it is used as the object name as-is.
-        app_sn="$(compute_app_sn "${REPOSITORY}" "${BRANCH}" "${COCOS_VERSION}" "${PLATFORM}" "${APP_VERSION}")"
+        # The app SN must be made of the components that become the object's metadata, so the two
+        # always agree. It is a sha256 hex digest, so once verified it is used as the object name as-is.
+        expected_app_sn="$(compute_app_sn "${REPOSITORY}" "${BRANCH}" "${COCOS_VERSION}" "${PLATFORM}" "${APP_VERSION}")"
+        if [ "${APP_SN}" != "${expected_app_sn}" ]; then
+          echo "::error::app_sn '${APP_SN}' does not match the SN '${expected_app_sn}' computed from" \
+            "repository, branch, cocos_version, platform and app_version" >&2
+          exit 1
+        fi
 
-        {
-          echo "app_sn=${app_sn}"
-          echo "object_name=${app_sn}"
-        } >> "$GITHUB_OUTPUT"
+        echo "object_name=${APP_SN}" >> "$GITHUB_OUTPUT"
 
     - name: Assemble and upload app config
       id: upload
@@ -96,12 +95,11 @@ runs:
       env:
         BUCKET: ${{ inputs.bucket }}
         OBJECT_NAME: ${{ steps.resolve.outputs.object_name }}
-        CACHE_CONTROL: ${{ inputs.cache_control }}
         APP_CONFIG: ${{ inputs.app_config }}
         PORTAL_URL: ${{ inputs.portal_url }}
         GAME_SERVER_URL: ${{ inputs.game_server_url }}
+        INCLUDE_BUNDLE_CDN_URL: ${{ inputs.include_bundle_cdn_url }}
         BUNDLE_CDN_URL: ${{ inputs.bundle_cdn_url }}
-        BUNDLE_ARTIFACT_NAME: ${{ inputs.bundle_artifact_name }}
         ENV_NAME: ${{ inputs.env }}
         BUNDLE_REGISTRY_SN: ${{ inputs.bundle_registry_sn }}
         REPOSITORY: ${{ inputs.repository }}
@@ -135,9 +133,20 @@ runs:
         fi
         game_server_url=$(validate_http_url game_server_url)
 
-        # Assemble and validate bundle-cdn url only when a bundle artifact is present
+        # Assemble and validate bundle-cdn url only when it is to be included
+        case "${INCLUDE_BUNDLE_CDN_URL}" in
+          true | false) ;;
+          *)
+            echo "::error::include_bundle_cdn_url must be 'true' or 'false', got '${INCLUDE_BUNDLE_CDN_URL}'" >&2
+            exit 1
+            ;;
+        esac
         bundle_cdn_url=""
-        if [[ -n "${BUNDLE_ARTIFACT_NAME}" ]]; then
+        if [[ "${INCLUDE_BUNDLE_CDN_URL}" == true ]]; then
+          if [[ -z "${BUNDLE_REGISTRY_SN}" ]]; then
+            echo "::error::bundle_registry_sn is required when include_bundle_cdn_url is 'true'" >&2
+            exit 1
+          fi
           bundle_cdn_url="${BUNDLE_CDN_URL//<bundle-registry-sn>/${BUNDLE_REGISTRY_SN}}"
           bundle_cdn_url=$(validate_http_url bundle_cdn_url)
         fi
@@ -151,9 +160,9 @@ runs:
               --arg portal_url "${PORTAL_URL}" \
               --arg game_server_url "${game_server_url}" \
               --arg bundle_cdn_url "${bundle_cdn_url}" \
-              --arg bundle_artifact_name "${BUNDLE_ARTIFACT_NAME}" \
+              --argjson include_bundle_cdn_url "${INCLUDE_BUNDLE_CDN_URL}" \
               '. + {portal_url: $portal_url, game_server_url: $game_server_url}
-                 + (if $bundle_artifact_name != "" then {bundle_cdn_url: $bundle_cdn_url} else {} end)' \
+                 + (if $include_bundle_cdn_url then {bundle_cdn_url: $bundle_cdn_url} else {} end)' \
           > "${temp_app_config_path}"
 
         # Assemble the custom metadata holding the components of the app SN. Branch names may contain
@@ -180,7 +189,7 @@ runs:
         # --custom-metadata replaces all custom metadata, so none is left over from a previous upload.
         gcloud storage cp "${temp_app_config_path}" "${object_uri}" \
           --content-type="application/json" \
-          --cache-control="${CACHE_CONTROL}" \
+          --cache-control="no-cache" \
           --custom-metadata="${custom_metadata}"
 
         echo "object_uri=${object_uri}" >> "$GITHUB_OUTPUT"
