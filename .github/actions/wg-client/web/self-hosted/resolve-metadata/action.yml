@@ -41,7 +41,7 @@ inputs:
     required: true
 
 outputs:
-  branch_name:
+  src_branch:
     description: Source branch the web client image was built from
     value: ${{ steps.src_branch.outputs.value }}
   src_repo:
