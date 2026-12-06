@@ -1,10 +1,7 @@
 name: Deploy web client app config to Google Cloud Storage
 description: >-
-  Assemble the app config with the deployment urls and upload it into a Google Cloud Storage bucket.
-  The gcloud CLI must already be installed and authenticated (e.g. by google-github-actions/auth)
-  with permission to create and overwrite objects in the bucket.
-  The object is named by the app SN (see ../../util/resolve-app-sn), computed from the repository, branch,
-  cocos_version, platform and app_version inputs, which are also stored as the object's custom metadata.
+  Assemble the app config with the deployment urls and upload it into a GCS bucket, named by the app SN.
+  Requires an authenticated gcloud CLI that can write objects to the bucket.
 
 inputs:
   app_config:
@@ -17,6 +14,9 @@ inputs:
     description: Cache-Control metadata set on the uploaded objects
     required: false
     default: no-cache
+  app_sn:
+    description: App SN of the app whose config is deployed
+    required: true
   repository:
     description: Repository (owner/name) the app is built from, as hashed into the app SN
     required: true
@@ -52,9 +52,6 @@ inputs:
     required: true
 
 outputs:
-  app_sn:
-    description: App SN computed from the repository, branch, cocos_version, platform and app_version inputs
-    value: ${{ steps.resolve.outputs.app_sn }}
   object_uri:
     description: gs:// URI of the uploaded app config object
     value: ${{ steps.upload.outputs.object_uri }}
@@ -67,6 +64,7 @@ runs:
       shell: bash
       env:
         BUCKET: ${{ inputs.bucket }}
+        APP_SN: ${{ inputs.app_sn }}
         REPOSITORY: ${{ inputs.repository }}
         BRANCH: ${{ inputs.branch }}
         COCOS_VERSION: ${{ inputs.cocos_version }}
@@ -81,14 +79,16 @@ runs:
 
         validate_gcs_bucket BUCKET
 
-        # The app SN is made of the components that become the object's metadata, so the two always
-        # agree. It is a sha256 hex digest, so it is used as the object name as-is.
-        app_sn="$(compute_app_sn "${REPOSITORY}" "${BRANCH}" "${COCOS_VERSION}" "${PLATFORM}" "${APP_VERSION}")"
+        # The app SN must be made of the components that become the object's metadata, so the two
+        # always agree. It is a sha256 hex digest, so once verified it is used as the object name as-is.
+        expected_app_sn="$(compute_app_sn "${REPOSITORY}" "${BRANCH}" "${COCOS_VERSION}" "${PLATFORM}" "${APP_VERSION}")"
+        if [ "${APP_SN}" != "${expected_app_sn}" ]; then
+          echo "::error::app_sn '${APP_SN}' does not match the SN '${expected_app_sn}' computed from" \
+            "repository, branch, cocos_version, platform and app_version" >&2
+          exit 1
+        fi
 
-        {
-          echo "app_sn=${app_sn}"
-          echo "object_name=${app_sn}"
-        } >> "$GITHUB_OUTPUT"
+        echo "object_name=${APP_SN}" >> "$GITHUB_OUTPUT"
 
     - name: Assemble and upload app config
       id: upload
