@@ -38,15 +38,18 @@ inputs:
   game_server_url:
     description: URL template of the game server to add to the app config
     required: true
+  include_bundle_cdn_url:
+    description: Whether to add the bundle CDN url to the app config ('true' or 'false')
+    required: false
+    default: 'false'
   bundle_cdn_url:
-    description: URL template of the bundle CDN to add to the app config
-    required: true
-  bundle_artifact_name:
-    description: The name of bundle artifact file
-    required: true
+    description: URL template of the bundle CDN to add to the app config, required if include_bundle_cdn_url is 'true'
+    required: false
+    default: ''
   bundle_registry_sn:
-    description: Bundle registry sn
-    required: true
+    description: Bundle registry sn, required if include_bundle_cdn_url is 'true'
+    required: false
+    default: ''
   env:
     description: Name of the environment being deployed into
     required: true
@@ -100,8 +103,8 @@ runs:
         APP_CONFIG: ${{ inputs.app_config }}
         PORTAL_URL: ${{ inputs.portal_url }}
         GAME_SERVER_URL: ${{ inputs.game_server_url }}
+        INCLUDE_BUNDLE_CDN_URL: ${{ inputs.include_bundle_cdn_url }}
         BUNDLE_CDN_URL: ${{ inputs.bundle_cdn_url }}
-        BUNDLE_ARTIFACT_NAME: ${{ inputs.bundle_artifact_name }}
         ENV_NAME: ${{ inputs.env }}
         BUNDLE_REGISTRY_SN: ${{ inputs.bundle_registry_sn }}
         REPOSITORY: ${{ inputs.repository }}
@@ -135,9 +138,20 @@ runs:
         fi
         game_server_url=$(validate_http_url game_server_url)
 
-        # Assemble and validate bundle-cdn url only when a bundle artifact is present
+        # Assemble and validate bundle-cdn url only when it is to be included
+        case "${INCLUDE_BUNDLE_CDN_URL}" in
+          true | false) ;;
+          *)
+            echo "::error::include_bundle_cdn_url must be 'true' or 'false', got '${INCLUDE_BUNDLE_CDN_URL}'" >&2
+            exit 1
+            ;;
+        esac
         bundle_cdn_url=""
-        if [[ -n "${BUNDLE_ARTIFACT_NAME}" ]]; then
+        if [[ "${INCLUDE_BUNDLE_CDN_URL}" == true ]]; then
+          if [[ -z "${BUNDLE_REGISTRY_SN}" ]]; then
+            echo "::error::bundle_registry_sn is required when include_bundle_cdn_url is 'true'" >&2
+            exit 1
+          fi
           bundle_cdn_url="${BUNDLE_CDN_URL//<bundle-registry-sn>/${BUNDLE_REGISTRY_SN}}"
           bundle_cdn_url=$(validate_http_url bundle_cdn_url)
         fi
@@ -151,9 +165,9 @@ runs:
               --arg portal_url "${PORTAL_URL}" \
               --arg game_server_url "${game_server_url}" \
               --arg bundle_cdn_url "${bundle_cdn_url}" \
-              --arg bundle_artifact_name "${BUNDLE_ARTIFACT_NAME}" \
+              --argjson include_bundle_cdn_url "${INCLUDE_BUNDLE_CDN_URL}" \
               '. + {portal_url: $portal_url, game_server_url: $game_server_url}
-                 + (if $bundle_artifact_name != "" then {bundle_cdn_url: $bundle_cdn_url} else {} end)' \
+                 + (if $include_bundle_cdn_url then {bundle_cdn_url: $bundle_cdn_url} else {} end)' \
           > "${temp_app_config_path}"
 
         # Assemble the custom metadata holding the components of the app SN. Branch names may contain
