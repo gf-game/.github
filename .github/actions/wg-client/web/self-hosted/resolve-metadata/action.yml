@@ -18,12 +18,6 @@ inputs:
   bundle_link_root:
     description: Root directory on the host where bundle links are stored
     required: true
-  app_config_root:
-    description: Root directory on the host where app config files are stored
-    required: true
-  app_config_link_root:
-    description: Root directory on the host where app config links are stored
-    required: true
   nginx_conf_root:
     description: Directory on the deploy host holding nginx server block configs
     required: true
@@ -47,9 +41,12 @@ inputs:
     required: true
 
 outputs:
-  branch_name:
+  src_branch:
     description: Source branch the web client image was built from
     value: ${{ steps.src_branch.outputs.value }}
+  src_repo:
+    description: Source repository (<org>/<repo>) the web client image was built from (from the image's org.opencontainers.image.source label)
+    value: ${{ steps.vars.outputs.src_repo }}
   branch_slug:
     description: URL-safe slug of the source branch
     value: ${{ steps.vars.outputs.branch_slug }}
@@ -86,12 +83,6 @@ outputs:
   bundle_link_root:
     description: Root directory on the host where bundle links are stored
     value: ${{ steps.vars.outputs.bundle_link_root }}
-  app_config_root:
-    description: Root directory on the host where app config files are stored
-    value: ${{ steps.vars.outputs.app_config_root }}
-  app_config_link_root:
-    description: Root directory on the host where app config links are stored
-    value: ${{ steps.vars.outputs.app_config_link_root }}
   portal_url:
     description: URL of the portal to add to the app config
     value: ${{ steps.vars.outputs.portal_url }}
@@ -173,8 +164,6 @@ runs:
         DEPLOY_FILE_ROOT: ${{ inputs.web_deploy_file_root }}
         BUNDLE_ROOT: ${{ inputs.bundle_root }}
         BUNDLE_LINK_ROOT: ${{ inputs.bundle_link_root }}
-        APP_CONFIG_ROOT: ${{ inputs.app_config_root }}
-        APP_CONFIG_LINK_ROOT: ${{ inputs.app_config_link_root }}
         PORTAL_URL: ${{ inputs.portal_url }}
         GAME_SERVER_URL: ${{ inputs.game_server_url }}
         BUNDLE_CDN_URL: ${{ inputs.bundle_cdn_url }}
@@ -194,9 +183,21 @@ runs:
         source "$PLATFORM_LIB"
         source "$DOCKER_COMPOSE_LIB"
 
+        # Extract <org>/<repo> from the source repo url (e.g. https://github.com/<org>/<repo>)
+        SRC_REPO=$(trim_non_empty SRC_REPO)
+        SRC_REPO="${SRC_REPO%/}"
+        SRC_REPO="${SRC_REPO%.git}"
+        src_repo_pattern='^https?://[^/]+/([^/]+)/([^/]+)$'
+        if [[ ! "${SRC_REPO}" =~ $src_repo_pattern ]]; then
+          echo "::error::Source repo '${SRC_REPO}' doesn't match the pattern ${src_repo_pattern}" >&2
+          exit 1
+        fi
+        repo_org="${BASH_REMATCH[1]}"
+        repo_name="${BASH_REMATCH[2]}"
+        echo "src_repo=${repo_org}/${repo_name}" >> "$GITHUB_OUTPUT"
+
         # Slugify the repo name
-        SRC_REPO="${SRC_REPO##*/}"
-        repo_slug=$(slugify SRC_REPO)
+        repo_slug=$(slugify repo_name)
         echo "repo_slug=${repo_slug}" >> "$GITHUB_OUTPUT"
 
         # Slugify the branch name
@@ -244,14 +245,6 @@ runs:
         # Validate path of the root directory for the bundle links
         BUNDLE_LINK_ROOT=$(validate_abs_path BUNDLE_LINK_ROOT)
         echo "bundle_link_root=${BUNDLE_LINK_ROOT}" >> "$GITHUB_OUTPUT"
-
-        # Validate path of the root directory for the app configurations
-        APP_CONFIG_ROOT=$(validate_abs_path APP_CONFIG_ROOT)
-        echo "app_config_root=${APP_CONFIG_ROOT}" >> "$GITHUB_OUTPUT"
-
-        # Validate path of the root directory for the app configuration links
-        APP_CONFIG_LINK_ROOT=$(validate_abs_path APP_CONFIG_LINK_ROOT)
-        echo "app_config_link_root=${APP_CONFIG_LINK_ROOT}" >> "$GITHUB_OUTPUT"
 
         # Validate path of the root directory for the nginx configurations
         NGINX_CONF_ROOT=$(validate_abs_path NGINX_CONF_ROOT)
