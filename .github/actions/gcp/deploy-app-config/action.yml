@@ -10,10 +10,6 @@ inputs:
   bucket:
     description: Name of the GCS bucket to upload the app config into (without the gs:// scheme)
     required: true
-  cache_control:
-    description: Cache-Control metadata set on the uploaded objects
-    required: false
-    default: no-cache
   app_sn:
     description: App SN of the app whose config is deployed
     required: true
@@ -99,7 +95,6 @@ runs:
       env:
         BUCKET: ${{ inputs.bucket }}
         OBJECT_NAME: ${{ steps.resolve.outputs.object_name }}
-        CACHE_CONTROL: ${{ inputs.cache_control }}
         APP_CONFIG: ${{ inputs.app_config }}
         PORTAL_URL: ${{ inputs.portal_url }}
         GAME_SERVER_URL: ${{ inputs.game_server_url }}
@@ -194,7 +189,7 @@ runs:
         # --custom-metadata replaces all custom metadata, so none is left over from a previous upload.
         gcloud storage cp "${temp_app_config_path}" "${object_uri}" \
           --content-type="application/json" \
-          --cache-control="${CACHE_CONTROL}" \
+          --cache-control="no-cache" \
           --custom-metadata="${custom_metadata}"
 
         echo "object_uri=${object_uri}" >> "$GITHUB_OUTPUT"
