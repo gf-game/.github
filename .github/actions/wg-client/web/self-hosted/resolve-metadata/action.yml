@@ -44,6 +44,9 @@ outputs:
   branch_name:
     description: Source branch the web client image was built from
     value: ${{ steps.src_branch.outputs.value }}
+  src_repo:
+    description: Source repository (<org>/<repo>) the web client image was built from (from the image's org.opencontainers.image.source label)
+    value: ${{ steps.vars.outputs.src_repo }}
   branch_slug:
     description: URL-safe slug of the source branch
     value: ${{ steps.vars.outputs.branch_slug }}
@@ -180,9 +183,21 @@ runs:
         source "$PLATFORM_LIB"
         source "$DOCKER_COMPOSE_LIB"
 
+        # Extract <org>/<repo> from the source repo url (e.g. https://github.com/<org>/<repo>)
+        SRC_REPO=$(trim_non_empty SRC_REPO)
+        SRC_REPO="${SRC_REPO%/}"
+        SRC_REPO="${SRC_REPO%.git}"
+        src_repo_pattern='^https?://[^/]+/([^/]+)/([^/]+)$'
+        if [[ ! "${SRC_REPO}" =~ $src_repo_pattern ]]; then
+          echo "::error::Source repo '${SRC_REPO}' doesn't match the pattern ${src_repo_pattern}" >&2
+          exit 1
+        fi
+        repo_org="${BASH_REMATCH[1]}"
+        repo_name="${BASH_REMATCH[2]}"
+        echo "src_repo=${repo_org}/${repo_name}" >> "$GITHUB_OUTPUT"
+
         # Slugify the repo name
-        SRC_REPO="${SRC_REPO##*/}"
-        repo_slug=$(slugify SRC_REPO)
+        repo_slug=$(slugify repo_name)
         echo "repo_slug=${repo_slug}" >> "$GITHUB_OUTPUT"
 
         # Slugify the branch name
