@@ -79,7 +79,7 @@ jobs:
           app_config: ${{ vars.APP_CONFIG }}
           nginx_server_config_template: ${{ vars.NGINX_SERVER_CONFIG_TEMPLATE }}
 
-          src_repo: ${{ inputs.src_repo }}
+          src_repo: ${{ github.repository }}
           src_branch: ${{ inputs.src_branch }}
           app_version: ${{ inputs.app_version }}
           app_sn: ${{ inputs.app_sn }}
