@@ -1,15 +1,15 @@
-name: Tear down deployment
-description: Compute the branch/repo slugs, tear down the branch's Docker Compose stack for an env, and remove its reverse proxy config
+name: Undeploy deployment
+description: Compute the branch/repo/env slugs, undeploy the branch's Docker Compose stack for an env, and remove its reverse proxy config
 
 inputs:
   branch:
-    description: Name of the branch whose deployed environment should be torn down
+    description: Name of the branch whose deployed environment should be undeployed
     required: true
   compose_file:
-    description: Filename of the Docker Compose file that was copied into the deployment's directory (deploy_file_root/env_name/branch) at deploy time
+    description: Filename of the Docker Compose file that was copied into the deployment's directory (deploy_file_root/env_slug/branch_slug) at deploy time
     required: true
   env_name:
-    description: Environment being torn down
+    description: Environment being undeployed
     required: true
   deploy_file_root:
     description: Root directory on the deploy host where each env/branch pair's generated .env file and any other per-deployment state lives
@@ -18,43 +18,56 @@ inputs:
     description: Root directory on the deploy host holding the per-branch reverse proxy config files
     required: true
   keep_storage:
-    description: Whether server's storage is kept after teardown.
+    description: Whether server's storage is kept after undeploying.
     required: true
 
 runs:
   using: composite
   steps:
-    - name: Compute branch slug and project name
+    # Must match how resolve-deployment-metadata derives these, so the deploy
+    # dir and Compose project name below are the ones deploy created.
+    - name: Compute slugs, project name, and deploy directory
       id: vars
       shell: bash
       env:
         BRANCH_NAME: ${{ inputs.branch }}
         GITHUB_REPOSITORY: ${{ github.repository }}
+        ENV_NAME: ${{ inputs.env_name }}
+        DEPLOY_FILE_ROOT: ${{ inputs.deploy_file_root }}
         STRING_LIB: ${{ github.action_path }}/../../util/bash-libs/string.sh
+        DEPLOYMENT_LIB: ${{ github.action_path }}/../../util/bash-libs/deployment.sh
       run: |
         source "$STRING_LIB"
+        source "$DEPLOYMENT_LIB"
 
         branch_slug=$(slugify BRANCH_NAME)
         REPO_NAME="${GITHUB_REPOSITORY##*/}"
         repo_slug=$(slugify REPO_NAME)
+        env_slug=$(slugify ENV_NAME)
 
+        # Written before the deploy dir is resolved, so the reverse proxy
+        # cleanup (which only needs the slugs) still runs if that fails.
         echo "branch_slug=${branch_slug}" >> "$GITHUB_OUTPUT"
         echo "repo_slug=${repo_slug}" >> "$GITHUB_OUTPUT"
+        echo "env_slug=${env_slug}" >> "$GITHUB_OUTPUT"
+
+        project_name=$(get_compose_project_name "${repo_slug}" "${env_slug}" "${branch_slug}")
+        deploy_file_dir=$(get_deploy_file_dir "${DEPLOY_FILE_ROOT}" "${env_slug}" "${branch_slug}")
+
+        echo "project_name=${project_name}" >> "$GITHUB_OUTPUT"
+        echo "deploy_file_dir=${deploy_file_dir}" >> "$GITHUB_OUTPUT"
 
     # The branch may not have been deployed to this particular env, so
-    # only tear down when its deploy dir actually exists on disk.
+    # only undeploy when its deploy dir actually exists on disk.
     - name: Remove branch environment
       shell: bash
       env:
-        DEPLOY_FILE_ROOT: ${{ inputs.deploy_file_root }}
-        BRANCH_SLUG: ${{ steps.vars.outputs.branch_slug }}
-        REPO_SLUG: ${{ steps.vars.outputs.repo_slug }}
-        ENV_NAME: ${{ inputs.env_name }}
+        PROJECT_NAME: ${{ steps.vars.outputs.project_name }}
+        DEPLOY_FILE_DIR: ${{ steps.vars.outputs.deploy_file_dir }}
         COMPOSE_FILE: ${{ inputs.compose_file }}
         KEEP_STORAGE: ${{ inputs.keep_storage }}
       run: |
-        deploy_dir="${DEPLOY_FILE_ROOT}/${ENV_NAME}/${BRANCH_SLUG}"
-        if [ -d "${deploy_dir}" ]; then
+        if [ -d "${DEPLOY_FILE_DIR}" ]; then
           down_flags=(--remove-orphans)
           keep_storage_normalized="${KEEP_STORAGE,,}"
           keep_storage_normalized="${keep_storage_normalized//[[:space:]]/}"
@@ -63,14 +76,14 @@ runs:
           fi
 
           if ! docker compose \
-            --project-name "${REPO_SLUG}-${ENV_NAME}-${BRANCH_SLUG}" \
-            --env-file "${deploy_dir}/.env" \
-            -f "${deploy_dir}/${COMPOSE_FILE}" \
+            --project-name "${PROJECT_NAME}" \
+            --env-file "${DEPLOY_FILE_DIR}/.env" \
+            -f "${DEPLOY_FILE_DIR}/${COMPOSE_FILE}" \
             down "${down_flags[@]}"; then
-            echo "::error::docker compose down failed for ${deploy_dir}; leaving it in place for investigation/retry"
+            echo "::error::docker compose down failed for ${DEPLOY_FILE_DIR}; leaving it in place for investigation/retry"
             exit 1
           fi
-          rm -rf "${deploy_dir}"
+          rm -rf "${DEPLOY_FILE_DIR}"
         fi
 
     - name: Remove reverse proxy server config
