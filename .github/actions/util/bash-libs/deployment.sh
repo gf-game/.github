@@ -39,3 +39,27 @@ get_deploy_file_dir() {
     # validate_abs_path keeps a bare "/" as-is, so drop it here to avoid a leading "//".
     printf '%s' "${deploy_file_root%/}/${env_slug}/${branch_slug}"
 }
+
+# Usage: conf_file=$(get_nginx_conf_file <nginx-conf-root> <repo-slug> <env-slug> <branch-slug>)
+# Prints the path of the given env/branch deployment's nginx server block config, in the pattern
+# "<nginx_conf_root>/<repo_slug>_<env_slug>_<branch_slug>.conf" (any trailing slash on <nginx-conf-root>
+# is dropped). Slugs never contain '_' or '/', so distinct slug triples always give distinct files,
+# all directly inside <nginx-conf-root>.
+# Fails if <nginx-conf-root> isn't a safe absolute path, or <repo-slug>, <env-slug> or <branch-slug>
+# isn't a valid slug.
+get_nginx_conf_file() {
+    local nginx_conf_root="$1"
+    nginx_conf_root=$(validate_abs_path nginx_conf_root) || return 1
+
+    local repo_slug="$2"
+    validate_slug repo_slug || return 1
+
+    local env_slug="$3"
+    validate_slug env_slug || return 1
+
+    local branch_slug="$4"
+    validate_slug branch_slug || return 1
+
+    # validate_abs_path keeps a bare "/" as-is, so drop it here to avoid a leading "//".
+    printf '%s' "${nginx_conf_root%/}/${repo_slug}_${env_slug}_${branch_slug}.conf"
+}

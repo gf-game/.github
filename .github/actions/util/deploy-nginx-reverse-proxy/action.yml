@@ -55,19 +55,18 @@ runs:
         PATH_LIB: ${{ github.action_path }}/../bash-libs/path.sh
         STRING_LIB: ${{ github.action_path }}/../bash-libs/string.sh
         LOCK_LIB: ${{ github.action_path }}/../bash-libs/lock.sh
+        DEPLOYMENT_LIB: ${{ github.action_path }}/../bash-libs/deployment.sh
       run: |
         source "${PATH_LIB}"
         source "${STRING_LIB}"
         source "${LOCK_LIB}"
-
-        conf_root="$(validate_abs_path NGINX_CONF_ROOT)"
+        source "${DEPLOYMENT_LIB}"
 
         # The slugs make up both the config file name, joined by '_', and the domain's labels, joined by '.'.
-        # Strict slugs ([a-z0-9-] only) contain neither separator, so distinct repo/env/branch triples
-        # can't map to the same file or domain, and can't reach outside conf_root.
-        validate_slug REPO_SLUG
-        validate_slug ENV_SLUG
-        validate_slug BRANCH_SLUG
+        # get_nginx_conf_file fails unless they're strict slugs ([a-z0-9-] only), which contain neither
+        # separator, so distinct repo/env/branch triples can't map to the same file or domain, and can't
+        # reach outside the conf root.
+        conf_file="$(get_nginx_conf_file "${NGINX_CONF_ROOT}" "${REPO_SLUG}" "${ENV_SLUG}" "${BRANCH_SLUG}")"
 
         if [[ ! "${UPSTREAM_PORT}" =~ ^[0-9]{1,5}$ ]] || (( 10#${UPSTREAM_PORT} < 1 || 10#${UPSTREAM_PORT} > 65535 )); then
           echo "::error::upstream_port='${UPSTREAM_PORT}' is not a port number in 1-65535"
@@ -81,7 +80,6 @@ runs:
         # an over-long name, but DNS and certificate issuance wouldn't, so this fails on a label over
         # 63 chars or a whole name over 253.
         validate_domain_name server_domain
-        conf_file="${conf_root}/${REPO_SLUG}_${ENV_SLUG}_${BRANCH_SLUG}.conf"
 
         # 'nginx -t' tests every config on the host, not just this one, so a concurrent job's half-written
         # or broken config would fail it and make this job roll back a good config. Hold the host's nginx
