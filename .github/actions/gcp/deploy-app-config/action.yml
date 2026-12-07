@@ -1,0 +1,197 @@
+name: Deploy web client app config to Google Cloud Storage
+description: >-
+  Assemble the app config with the deployment urls and upload it into a GCS bucket, named by the app SN.
+  Requires an authenticated gcloud CLI that can write objects to the bucket.
+
+inputs:
+  app_config:
+    description: The content of app config
+    required: true
+  bucket:
+    description: Name of the GCS bucket to upload the app config into (without the gs:// scheme)
+    required: true
+  app_sn:
+    description: App SN of the app whose config is deployed
+    required: true
+  repository:
+    description: Repository (owner/name) the app is built from, as hashed into the app SN
+    required: true
+  branch:
+    description: Bare name of the branch the app is built from, as hashed into the app SN
+    required: true
+  cocos_version:
+    description: Cocos Creator version used to build the app, as hashed into the app SN
+    required: true
+  platform:
+    description: Build platform of the app, as hashed into the app SN
+    required: true
+  app_version:
+    description: Application version, as hashed into the app SN
+    required: true
+  portal_url:
+    description: URL of the portal to add to the app config
+    required: true
+  game_server_url:
+    description: URL template of the game server to add to the app config
+    required: true
+  include_bundle_cdn_url:
+    description: Whether to add the bundle CDN url to the app config ('true' or 'false')
+    required: false
+    default: 'false'
+  bundle_cdn_url:
+    description: URL template of the bundle CDN to add to the app config, required if include_bundle_cdn_url is 'true'
+    required: false
+    default: ''
+  bundle_registry_sn:
+    description: Bundle registry sn, required if include_bundle_cdn_url is 'true'
+    required: false
+    default: ''
+  env:
+    description: Name of the environment being deployed into
+    required: true
+
+outputs:
+  object_uri:
+    description: gs:// URI of the uploaded app config object
+    value: ${{ steps.upload.outputs.object_uri }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve object name and metadata
+      id: resolve
+      shell: bash
+      env:
+        BUCKET: ${{ inputs.bucket }}
+        APP_SN: ${{ inputs.app_sn }}
+        REPOSITORY: ${{ inputs.repository }}
+        BRANCH: ${{ inputs.branch }}
+        COCOS_VERSION: ${{ inputs.cocos_version }}
+        PLATFORM: ${{ inputs.platform }}
+        APP_VERSION: ${{ inputs.app_version }}
+        GCS_LIB: ${{ github.action_path }}/../bash-lib/gcs.sh
+        APP_SN_LIB: ${{ github.action_path }}/../../util/bash-libs/app-sn.sh
+      run: |
+        set -euo pipefail
+        source "${GCS_LIB}"
+        source "${APP_SN_LIB}"
+
+        validate_gcs_bucket BUCKET
+
+        # The app SN must be made of the components that become the object's metadata, so the two
+        # always agree. It is a sha256 hex digest, so once verified it is used as the object name as-is.
+        expected_app_sn="$(compute_app_sn "${REPOSITORY}" "${BRANCH}" "${COCOS_VERSION}" "${PLATFORM}" "${APP_VERSION}")"
+        if [ "${APP_SN}" != "${expected_app_sn}" ]; then
+          echo "::error::app_sn '${APP_SN}' does not match the SN '${expected_app_sn}' computed from" \
+            "repository, branch, cocos_version, platform and app_version" >&2
+          exit 1
+        fi
+
+        echo "object_name=${APP_SN}" >> "$GITHUB_OUTPUT"
+
+    - name: Assemble and upload app config
+      id: upload
+      shell: bash
+      env:
+        BUCKET: ${{ inputs.bucket }}
+        OBJECT_NAME: ${{ steps.resolve.outputs.object_name }}
+        APP_CONFIG: ${{ inputs.app_config }}
+        PORTAL_URL: ${{ inputs.portal_url }}
+        GAME_SERVER_URL: ${{ inputs.game_server_url }}
+        INCLUDE_BUNDLE_CDN_URL: ${{ inputs.include_bundle_cdn_url }}
+        BUNDLE_CDN_URL: ${{ inputs.bundle_cdn_url }}
+        ENV_NAME: ${{ inputs.env }}
+        BUNDLE_REGISTRY_SN: ${{ inputs.bundle_registry_sn }}
+        REPOSITORY: ${{ inputs.repository }}
+        BRANCH: ${{ inputs.branch }}
+        COCOS_VERSION: ${{ inputs.cocos_version }}
+        PLATFORM: ${{ inputs.platform }}
+        APP_VERSION: ${{ inputs.app_version }}
+        PATH_LIB: ${{ github.action_path }}/../../util/bash-libs/path.sh
+        STRING_LIB: ${{ github.action_path }}/../../util/bash-libs/string.sh
+      run: |
+        set -euo pipefail
+        source "${PATH_LIB}"
+        source "${STRING_LIB}"
+
+        # Validate APP_CONFIG is a json object
+        validate_json_object APP_CONFIG
+
+        # Validate the portal url
+        PORTAL_URL=$(validate_http_url PORTAL_URL)
+
+        # Assemble and validate game-server url, slugifying the branch and env only for the
+        # placeholders the template actually holds
+        game_server_url="${GAME_SERVER_URL}"
+        if [[ "${game_server_url}" == *'<branch-slug>'* ]]; then
+          branch_slug="$(slugify BRANCH)"
+          game_server_url="${game_server_url//<branch-slug>/${branch_slug}}"
+        fi
+        if [[ "${game_server_url}" == *'<env-name>'* ]]; then
+          env_slug="$(slugify ENV_NAME)"
+          game_server_url="${game_server_url//<env-name>/${env_slug}}"
+        fi
+        game_server_url=$(validate_http_url game_server_url)
+
+        # Assemble and validate bundle-cdn url only when it is to be included
+        case "${INCLUDE_BUNDLE_CDN_URL}" in
+          true | false) ;;
+          *)
+            echo "::error::include_bundle_cdn_url must be 'true' or 'false', got '${INCLUDE_BUNDLE_CDN_URL}'" >&2
+            exit 1
+            ;;
+        esac
+        bundle_cdn_url=""
+        if [[ "${INCLUDE_BUNDLE_CDN_URL}" == true ]]; then
+          if [[ -z "${BUNDLE_REGISTRY_SN}" ]]; then
+            echo "::error::bundle_registry_sn is required when include_bundle_cdn_url is 'true'" >&2
+            exit 1
+          fi
+          bundle_cdn_url="${BUNDLE_CDN_URL//<bundle-registry-sn>/${BUNDLE_REGISTRY_SN}}"
+          bundle_cdn_url=$(validate_http_url bundle_cdn_url)
+        fi
+
+        # Assemble the app config into a local temp file
+        temp_app_config_path="$(mktemp "${RUNNER_TEMP:-/tmp}/app-config.XXXXXX.json")"
+        trap 'rm -f "${temp_app_config_path}"' EXIT
+
+        printf '%s' "${APP_CONFIG}" \
+          | jq \
+              --arg portal_url "${PORTAL_URL}" \
+              --arg game_server_url "${game_server_url}" \
+              --arg bundle_cdn_url "${bundle_cdn_url}" \
+              --argjson include_bundle_cdn_url "${INCLUDE_BUNDLE_CDN_URL}" \
+              '. + {portal_url: $portal_url, game_server_url: $game_server_url}
+                 + (if $include_bundle_cdn_url then {bundle_cdn_url: $bundle_cdn_url} else {} end)' \
+          > "${temp_app_config_path}"
+
+        # Assemble the custom metadata holding the components of the app SN. Branch names may contain
+        # ',' (gcloud's default separator), so the pairs are separated by a newline instead, using
+        # gcloud's '^DELIM^' syntax (see 'gcloud topic escaping'); no value may contain one.
+        custom_metadata=$'^\n^'
+        for pair in \
+          "repo=${REPOSITORY}" \
+          "branch=${BRANCH}" \
+          "cocos=${COCOS_VERSION}" \
+          "platform=${PLATFORM}" \
+          "version=${APP_VERSION}"; do
+          if [[ "${pair}" == *$'\n'* ]]; then
+            echo "::error::metadata '${pair%%=*}' contains a newline" >&2
+            exit 1
+          fi
+          custom_metadata+="${pair}"$'\n'
+        done
+        custom_metadata="${custom_metadata%$'\n'}"
+
+        object_uri="gs://${BUCKET}/${OBJECT_NAME}"
+
+        # GCS object writes are atomic, so readers never see a partially written config.
+        # --custom-metadata replaces all custom metadata, so none is left over from a previous upload.
+        gcloud storage cp "${temp_app_config_path}" "${object_uri}" \
+          --content-type="application/json" \
+          --cache-control="no-cache" \
+          --custom-metadata="${custom_metadata}"
+
+        echo "object_uri=${object_uri}" >> "$GITHUB_OUTPUT"
+
+        echo "Deployed app config to \`${object_uri}\`" >> "$GITHUB_STEP_SUMMARY"

@@ -48,6 +48,35 @@ validate_abs_path() {
     printf '%s' "${abs_path}"
 }
 
+# Usage: validate_domain_name VAR_NAME
+# Validate $VAR_NAME is a DNS name: dot-separated labels of letters, digits and '-', each 1-63 chars
+# and not starting/ending with '-', at most 253 chars in all, with no trailing dot.
+validate_domain_name() {
+    local var_name="$1"
+
+    # Guard the indirect expansion below: an invalid name is a fatal expansion error
+    # that exits the whole (non-interactive) shell instead of returning non-zero.
+    local name_pattern='^[A-Za-z_][A-Za-z0-9_]*$'
+    if [[ ! "${var_name}" =~ $name_pattern ]]; then
+        echo "::error::validate_domain_name: '${var_name}' is not a valid variable name (pass the name, not the value)" >&2
+        return 1
+    fi
+
+    local domain="${!var_name:-}"
+
+    local label='[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+    local pattern='^'"${label}"'(\.'"${label}"')*$'
+    if [[ ! "${domain}" =~ $pattern ]]; then
+        echo "::error::validate_domain_name: ${var_name}='${domain}' doesn't match the pattern ${pattern}" >&2
+        return 1
+    fi
+
+    if (( ${#domain} > 253 )); then
+        echo "::error::validate_domain_name: ${var_name}='${domain}' is longer than 253 characters" >&2
+        return 1
+    fi
+}
+
 # Usage: url=$(validate_http_url VAR_NAME)
 # Fails unless $VAR_NAME is a valid http(s) url; prints it with any trailing slash removed.
 validate_http_url() {

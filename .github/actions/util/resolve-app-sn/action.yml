@@ -38,20 +38,10 @@ runs:
         COCOS_VERSION: ${{ inputs.cocos-version }}
         PLATFORM: ${{ inputs.platform }}
         APP_VERSION: ${{ inputs.app-version }}
-        SEMVER_LIB: ${{ github.action_path }}/../bash-libs/semver.sh
+        APP_SN_LIB: ${{ github.action_path }}/../bash-libs/app-sn.sh
       run: |
-        source "$SEMVER_LIB"
+        source "$APP_SN_LIB"
 
-        for var_name in REPOSITORY BRANCH PLATFORM; do
-          if [ -z "${!var_name}" ]; then
-            echo "::error::${var_name} is not set" >&2
-            exit 1
-          fi
-        done
-        validate_semver COCOS_VERSION
-        validate_semver APP_VERSION
-
-        # The values are hashed exactly as given: changing the format changes every app SN.
-        app_sn="$(printf '%s' "${REPOSITORY}|${BRANCH}|${COCOS_VERSION}|${PLATFORM}|${APP_VERSION}" | sha256sum | cut -d' ' -f1)"
+        app_sn="$(compute_app_sn "${REPOSITORY}" "${BRANCH}" "${COCOS_VERSION}" "${PLATFORM}" "${APP_VERSION}")"
 
         echo "value=$app_sn" >> "$GITHUB_OUTPUT"
