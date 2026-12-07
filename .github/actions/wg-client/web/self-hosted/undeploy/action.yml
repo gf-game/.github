@@ -26,7 +26,7 @@ runs:
   steps:
     # Reverse order of ../deploy: stop routing traffic to the container before shutting it down
     - name: Undeploy reverse proxy
-      uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/undeploy-reverse-proxy@73b38a99d18cb0e50e152d00230cd696beb280e1
+      uses: gf-game/.github/.github/actions/util/undeploy-nginx-reverse-proxy@afcca9f41baecd1fa97c960f1a3f9175a9e54f4d
       with:
         nginx_conf_root: ${{ inputs.nginx_conf_root }}
         repo_slug: ${{ inputs.repo_slug }}

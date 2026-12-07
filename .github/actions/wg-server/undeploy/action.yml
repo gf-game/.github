@@ -57,6 +57,20 @@ runs:
         echo "project_name=${project_name}" >> "$GITHUB_OUTPUT"
         echo "deploy_file_dir=${deploy_file_dir}" >> "$GITHUB_OUTPUT"
 
+    # Reverse order of ../deploy: stop routing traffic to the stack before shutting it down
+    - name: Undeploy reverse proxy
+      if: >-
+        always()
+        && steps.vars.outputs.branch_slug != ''
+        && steps.vars.outputs.repo_slug != ''
+        && steps.vars.outputs.env_slug != ''
+      uses: gf-game/.github/.github/actions/util/undeploy-nginx-reverse-proxy@afcca9f41baecd1fa97c960f1a3f9175a9e54f4d
+      with:
+        nginx_conf_root: ${{ inputs.nginx_conf_root }}
+        repo_slug: ${{ steps.vars.outputs.repo_slug }}
+        env_slug: ${{ steps.vars.outputs.env_slug }}
+        branch_slug: ${{ steps.vars.outputs.branch_slug }}
+
     # The branch may not have been deployed to this particular env, so
     # only undeploy when its deploy dir actually exists on disk.
     - name: Remove branch environment
@@ -84,20 +98,4 @@ runs:
             exit 1
           fi
           rm -rf "${DEPLOY_FILE_DIR}"
-        fi
-
-    - name: Remove reverse proxy server config
-      if: always() && steps.vars.outputs.branch_slug != '' && steps.vars.outputs.repo_slug != ''
-      shell: bash
-      env:
-        NGINX_CONF_ROOT: ${{ inputs.nginx_conf_root }}
-        BRANCH_SLUG: ${{ steps.vars.outputs.branch_slug }}
-        REPO_SLUG: ${{ steps.vars.outputs.repo_slug }}
-        ENV_NAME: ${{ inputs.env_name }}
-      run: |
-        conf_file="${NGINX_CONF_ROOT}/${REPO_SLUG}_${ENV_NAME}_${BRANCH_SLUG}.conf"
-        if [ -f "${conf_file}" ]; then
-          sudo rm -f "${conf_file}"
-          sudo nginx -t
-          sudo nginx -s reload
         fi
