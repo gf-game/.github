@@ -17,8 +17,8 @@ inputs:
   repo_slug:
     description: URL-safe slug of the repository name
     required: true
-  env_name:
-    description: Environment being deployed into
+  env_slug:
+    description: Slug of the environment being deployed into
     required: true
   nginx_server_config_template:
     description: printf template for the nginx server block config
@@ -71,7 +71,7 @@ runs:
         COMPOSE_FILE: ${{ inputs.compose_file }}
         PROJECT_NAME: ${{ inputs.project_name }}
         BRANCH_SLUG: ${{ inputs.branch_slug }}
-        ENV_NAME: ${{ inputs.env_name }}
+        ENV_SLUG: ${{ inputs.env_slug }}
       run: |
         server_port="$(docker compose \
           --project-name "${PROJECT_NAME}" \
@@ -99,28 +99,18 @@ runs:
         echo "db_port=${db_port}" >> "$GITHUB_OUTPUT"
         echo "redis_port=${redis_port}" >> "$GITHUB_OUTPUT"
 
-        echo "Branch \`${BRANCH_SLUG}\` (\`${ENV_NAME}\`) is reachable \
+        echo "Branch \`${BRANCH_SLUG}\` (\`${ENV_SLUG}\`) is reachable \
           on host port \`${server_port}\` (db on \`${db_port}\`, redis on \`${redis_port}\`)" >> "$GITHUB_STEP_SUMMARY"
 
     # One nginx server block per env/branch pair, so each deployment gets
     # its own subdomain proxying to its own assigned host port.
-    - name: Configure reverse proxy server
-      shell: bash
-      env:
-        NGINX_SERVER_CONFIG_TEMPLATE: ${{ inputs.nginx_server_config_template }}
-        SERVER_DOMAIN_SUFFIX: ${{ inputs.server_domain_suffix }}
-        NGINX_CONF_ROOT: ${{ inputs.nginx_conf_root }}
-        REPO_SLUG: ${{ inputs.repo_slug }}
-        BRANCH_SLUG: ${{ inputs.branch_slug }}
-        ENV_NAME: ${{ inputs.env_name }}
-        SERVER_PORT: ${{ steps.ports.outputs.server_port }}
-      run: |
-        server_domain="${BRANCH_SLUG}.${ENV_NAME}.${REPO_SLUG}.${SERVER_DOMAIN_SUFFIX}"
-        conf_file="${NGINX_CONF_ROOT}/${REPO_SLUG}_${ENV_NAME}_${BRANCH_SLUG}.conf"
-
-        printf "${NGINX_SERVER_CONFIG_TEMPLATE}\n" "${server_domain}" "${SERVER_PORT}" | sudo tee "${conf_file}" > /dev/null
-
-        sudo nginx -t
-        sudo nginx -s reload
-
-        echo "Branch \`${BRANCH_SLUG}\` (\`${ENV_NAME}\`) is reachable at \`${server_domain}\`" >> "$GITHUB_STEP_SUMMARY"
+    - name: Deploy reverse proxy server
+      uses: gf-game/.github/.github/actions/util/deploy-nginx-reverse-proxy@d9ba9bc5803863564bfffb27026b98660cbdcfc4
+      with:
+        nginx_server_config_template: ${{ inputs.nginx_server_config_template }}
+        nginx_conf_root: ${{ inputs.nginx_conf_root }}
+        server_domain_suffix: ${{ inputs.server_domain_suffix }}
+        repo_slug: ${{ inputs.repo_slug }}
+        env_slug: ${{ inputs.env_slug }}
+        branch_slug: ${{ inputs.branch_slug }}
+        upstream_port: ${{ steps.ports.outputs.server_port }}

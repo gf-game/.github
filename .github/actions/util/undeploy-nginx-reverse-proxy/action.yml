@@ -1,0 +1,71 @@
+name: Undeploy nginx reverse proxy
+description: >
+  Remove the nginx server block util/deploy-nginx-reverse-proxy wrote for the repo/env/branch,
+  '<nginx-conf-root>/<repo-slug>_<env-slug>_<branch-slug>.conf', then reload nginx
+
+inputs:
+  nginx_conf_root:
+    description: Directory on the deploy host holding nginx server block configs
+    required: true
+  repo_slug:
+    description: Slug ([a-z0-9-] only) of the source repository
+    required: true
+  env_slug:
+    description: Slug ([a-z0-9-] only) of the environment being undeployed from
+    required: true
+  branch_slug:
+    description: Slug ([a-z0-9-] only) of the source branch
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Remove reverse proxy server
+      shell: bash
+      env:
+        NGINX_CONF_ROOT: ${{ inputs.nginx_conf_root }}
+        REPO_SLUG: ${{ inputs.repo_slug }}
+        ENV_SLUG: ${{ inputs.env_slug }}
+        BRANCH_SLUG: ${{ inputs.branch_slug }}
+        PATH_LIB: ${{ github.action_path }}/../bash-libs/path.sh
+        STRING_LIB: ${{ github.action_path }}/../bash-libs/string.sh
+        LOCK_LIB: ${{ github.action_path }}/../bash-libs/lock.sh
+        DEPLOYMENT_LIB: ${{ github.action_path }}/../bash-libs/deployment.sh
+      run: |
+        source "${PATH_LIB}"
+        source "${STRING_LIB}"
+        source "${LOCK_LIB}"
+        source "${DEPLOYMENT_LIB}"
+
+        # Same path util/deploy-nginx-reverse-proxy writes; get_nginx_conf_file fails unless the slugs
+        # are strict slugs, so the path can't reach outside the conf root
+        conf_file="$(get_nginx_conf_file "${NGINX_CONF_ROOT}" "${REPO_SLUG}" "${ENV_SLUG}" "${BRANCH_SLUG}")"
+
+        # Same host-wide lock as util/deploy-nginx-reverse-proxy, so a concurrent deploy's half-written or
+        # broken config can't fail this 'nginx -t', held from the check through the reload
+        acquire_host_lock nginx-conf 300
+
+        # sudo, as in util/deploy-nginx-reverse-proxy: the runner user may not be able to see into the
+        # conf root, and a plain test would then miss the file and leave its route live
+        if sudo test -e "${conf_file}"; then
+          echo "Removing ${conf_file}"
+          sudo rm -f -- "${conf_file}"
+          removed=true
+        else
+          echo "Nothing deployed at ${conf_file}"
+          removed=false
+        fi
+
+        # Test and reload even when there was nothing to remove: an earlier run may have removed the file
+        # and then failed 'nginx -t' before reloading, leaving running nginx still serving its route. Removing
+        # a server block can't break the config itself, so a failure here means another config on the host is.
+        if ! sudo nginx -t; then
+          if [ "${removed}" = true ]; then
+            echo "::error::Removed ${conf_file}, but 'nginx -t' failed on the host's other configs, so nginx wasn't reloaded and still serves it. Fix the host's nginx config, then re-run to reload."
+          else
+            echo "::error::'nginx -t' failed on the host's configs, so nginx couldn't be reloaded; if an earlier run removed ${conf_file}, nginx may still serve it. Fix the host's nginx config, then re-run to reload."
+          fi
+          exit 1
+        fi
+
+        sudo nginx -s reload
