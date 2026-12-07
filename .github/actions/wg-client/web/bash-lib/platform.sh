@@ -19,7 +19,7 @@ validate_platform() {
     fi
 
     case "${platform}" in
-        web-mobile|web-desktop) ;;
+        web-mobile|web-desktop|google-play|android) ;;
         *)
             echo "::error::${var_name}='${platform}' is not a valid web platform (expected 'web-mobile' or 'web-desktop')" >&2
             return 1
