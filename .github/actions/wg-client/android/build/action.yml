@@ -49,9 +49,6 @@ outputs:
     description: "Name of the uploaded workflow artifact containing the remote bundles, or empty if no bundle files were produced"
     value: ${{ steps.bundle_output.outputs.bundle_artifact_name }}
 
-  src_repo:
-    description: "Source GitHub repository (owner/repository)"
-    value: ${{ steps.source_repo.outputs.repository }}
   src_branch:
     description: "Resolved source branch name"
     value: ${{ steps.resolve-branch-head.outputs.branch_name }}
@@ -74,13 +71,6 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Resolve source repository
-      id: source_repo
-      shell: bash
-      run: |
-        echo "repository=$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
-        echo "Source repository: $GITHUB_REPOSITORY"
-
     - name: Resolve the branch's head sha
       id: resolve-branch-head
       uses: gf-game/.github/.github/actions/util/resolve-branch-head-sha@3b517fdb57421cfb430ef727cfec2967fe091682

@@ -20,10 +20,6 @@ on:
         type: string
         required: true
 
-      src_repo:
-        description: "Source GitHub repository (owner/repository)"
-        type: string
-        required: true
       src_branch:
         description: "Resolved source branch name"
         type: string
