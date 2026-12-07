@@ -83,7 +83,7 @@ runs:
 
         # 'nginx -t' tests every config on the host, not just this one, so a concurrent job's half-written
         # or broken config would fail it and make this job roll back a good config. Hold the host's nginx
-        # lock from here through the reload; the undeploy-reverse-proxy actions take the same lock.
+        # lock from here through the reload; util/undeploy-nginx-reverse-proxy takes the same lock.
         acquire_host_lock nginx-conf 300
 
         # A config nginx rejects must not stay in conf_root: every later 'nginx -t'/reload on this host,
