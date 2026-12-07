@@ -145,14 +145,13 @@ runs:
         bundle_registry_sn: ${{ inputs.bundle_registry_sn }}
         env: ${{ inputs.env_name }}
 
-    - name: Deploy reverse proxy
-      uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/deploy-reverse-proxy@a46019f574b610e184b78c0d4ab7013e9ba8cd53
+    - name: Deploy reverse proxy server
+      uses: gf-game/.github/.github/actions/util/deploy-nginx-reverse-proxy@d9ba9bc5803863564bfffb27026b98660cbdcfc4
       with:
         nginx_server_config_template: ${{ inputs.nginx_server_config_template }}
-        server_domain_suffix: ${{ inputs.server_domain_suffix }}
         nginx_conf_root: ${{ inputs.nginx_conf_root }}
+        server_domain_suffix: ${{ inputs.server_domain_suffix }}
         repo_slug: ${{ inputs.repo_slug }}
-        branch_slug: ${{ inputs.branch_slug }}
         env_slug: ${{ inputs.env_slug }}
-        env_name: ${{ inputs.env_name }}
-        web_port: ${{ steps.ports.outputs.web }}
+        branch_slug: ${{ inputs.branch_slug }}
+        upstream_port: ${{ steps.ports.outputs.web }}
