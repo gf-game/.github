@@ -1,0 +1,41 @@
+# Source the libraries this file depends on, resolved relative to this file so it works from any cwd.
+_deployment_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${_deployment_lib_dir}/string.sh"
+source "${_deployment_lib_dir}/path.sh"
+unset _deployment_lib_dir
+
+# Usage: project_name=$(get_compose_project_name <repo-slug> <env-slug> <branch-slug>)
+# Prints the Docker Compose project name of the given env/branch deployment, in the pattern
+# "<repo_slug>_<env_slug>_<branch_slug>". Slugs never contain '_', so distinct slug triples
+# always give distinct names.
+# Fails if <repo-slug>, <env-slug> or <branch-slug> isn't a valid slug.
+get_compose_project_name() {
+    local repo_slug="$1"
+    validate_slug repo_slug || return 1
+
+    local env_slug="$2"
+    validate_slug env_slug || return 1
+
+    local branch_slug="$3"
+    validate_slug branch_slug || return 1
+
+    printf '%s' "${repo_slug}_${env_slug}_${branch_slug}"
+}
+
+# Usage: deploy_file_dir=$(get_deploy_file_dir <deploy-file-root> <env-slug> <branch-slug>)
+# Prints the directory holding the given env/branch deployment's state, in the pattern
+# "<deploy_file_root>/<env_slug>/<branch_slug>" (any trailing slash on <deploy-file-root> is dropped).
+# Fails if <deploy-file-root> isn't a safe absolute path, or <env-slug> or <branch-slug> isn't a valid slug.
+get_deploy_file_dir() {
+    local deploy_file_root="$1"
+    deploy_file_root=$(validate_abs_path deploy_file_root) || return 1
+
+    local env_slug="$2"
+    validate_slug env_slug || return 1
+
+    local branch_slug="$3"
+    validate_slug branch_slug || return 1
+
+    # validate_abs_path keeps a bare "/" as-is, so drop it here to avoid a leading "//".
+    printf '%s' "${deploy_file_root%/}/${env_slug}/${branch_slug}"
+}

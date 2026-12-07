@@ -1,5 +1,5 @@
 name: Resolve deployment metadata
-description: Compute the server/migration image tags, the source branch the server image was built from, the branch/repo slugs and Compose project name, and the deploy directory for this deployment
+description: Compute the server/migration image tags, the source branch the server image was built from, the branch/repo/env slugs and Compose project name, and the deploy directory for this deployment
 
 inputs:
   registry:
@@ -32,6 +32,9 @@ outputs:
   repo_slug:
     description: URL-safe slug of the repository name
     value: ${{ steps.vars.outputs.repo_slug }}
+  env_slug:
+    description: URL-safe slug of the environment name
+    value: ${{ steps.vars.outputs.env_slug }}
   project_name:
     description: Docker Compose project name for this env/branch deployment
     value: ${{ steps.vars.outputs.project_name }}
@@ -81,8 +84,10 @@ runs:
         ENV_NAME: ${{ inputs.env_name }}
         DEPLOY_FILE_ROOT: ${{ inputs.deploy_file_root }}
         STRING_LIB: ${{ github.action_path }}/../../util/bash-libs/string.sh
+        DEPLOYMENT_LIB: ${{ github.action_path }}/../../util/bash-libs/deployment.sh
       run: |
         source "$STRING_LIB"
+        source "$DEPLOYMENT_LIB"
 
         # slugify fails on an empty slug, which would otherwise make
         # deploy_file_dir/project_name collapse onto a path/name shared by
@@ -92,8 +97,12 @@ runs:
         branch_slug=$(slugify BRANCH_NAME)
         REPO_NAME="${GITHUB_REPOSITORY##*/}"
         repo_slug=$(slugify REPO_NAME)
+        env_slug=$(slugify ENV_NAME)
+        project_name=$(get_compose_project_name "${repo_slug}" "${env_slug}" "${branch_slug}")
+        deploy_file_dir=$(get_deploy_file_dir "${DEPLOY_FILE_ROOT}" "${env_slug}" "${branch_slug}")
 
         echo "branch_slug=${branch_slug}" >> "$GITHUB_OUTPUT"
         echo "repo_slug=${repo_slug}" >> "$GITHUB_OUTPUT"
-        echo "project_name=${repo_slug}-${ENV_NAME}-${branch_slug}" >> "$GITHUB_OUTPUT"
-        echo "deploy_file_dir=${DEPLOY_FILE_ROOT}/${ENV_NAME}/${branch_slug}" >> "$GITHUB_OUTPUT"
+        echo "env_slug=${env_slug}" >> "$GITHUB_OUTPUT"
+        echo "project_name=${project_name}" >> "$GITHUB_OUTPUT"
+        echo "deploy_file_dir=${deploy_file_dir}" >> "$GITHUB_OUTPUT"
