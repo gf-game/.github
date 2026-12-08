@@ -1,15 +1,15 @@
 name: Deploy nginx reverse proxy
 description: >
-  Write an nginx server block routing the domain
-  '<branch-slug>.<env-slug>.<repo-slug>.<server-domain-suffix>' to a host port,
-  as '<nginx-conf-root>/<repo-slug>_<env-slug>_<branch-slug>.conf', then reload nginx.
-  One server block per repo/env/branch, so each deployment gets its own subdomain
+  Issue a certificate for the deployment's server domain with certbot's nginx plugin, then write an
+  nginx server block from the template routing that domain to a host port, and reload nginx
 
 inputs:
   nginx_server_config_template:
     description: >
-      printf template for the nginx server block config. Its first '%s' takes the server domain,
-      its second the upstream port
+      Template of the nginx server block config. Each placeholder is replaced with its value:
+      '{{server_domain}}' the server domain, '{{upstream_port}}' the upstream port,
+      '{{ssl_certificate}}' and '{{ssl_certificate_key}}' the paths of the certificate chain and its
+      private key. Every placeholder must be used, and no other '{{...}}' may appear
     required: true
   nginx_conf_root:
     description: Directory on the deploy host holding nginx server block configs
@@ -33,16 +33,16 @@ inputs:
 outputs:
   server_domain:
     description: Domain the server block serves
-    value: ${{ steps.configure.outputs.server_domain }}
+    value: ${{ steps.deploy.outputs.server_domain }}
   conf_file:
     description: Path of the written nginx server block config on the deploy host
-    value: ${{ steps.configure.outputs.conf_file }}
+    value: ${{ steps.deploy.outputs.conf_file }}
 
 runs:
   using: composite
   steps:
-    - name: Configure reverse proxy server
-      id: configure
+    - name: Deploy reverse proxy server
+      id: deploy
       shell: bash
       env:
         NGINX_SERVER_CONFIG_TEMPLATE: ${{ inputs.nginx_server_config_template }}
@@ -56,64 +56,44 @@ runs:
         STRING_LIB: ${{ github.action_path }}/../bash-libs/string.sh
         LOCK_LIB: ${{ github.action_path }}/../bash-libs/lock.sh
         DEPLOYMENT_LIB: ${{ github.action_path }}/../bash-libs/deployment.sh
+        NGINX_LIB: ${{ github.action_path }}/../bash-libs/nginx.sh
       run: |
         source "${PATH_LIB}"
         source "${STRING_LIB}"
         source "${LOCK_LIB}"
         source "${DEPLOYMENT_LIB}"
+        source "${NGINX_LIB}"
 
-        # The slugs make up both the config file name, joined by '_', and the domain's labels, joined by '.'.
-        # get_nginx_conf_file fails unless they're strict slugs ([a-z0-9-] only), which contain neither
-        # separator, so distinct repo/env/branch triples can't map to the same file or domain, and can't
-        # reach outside the conf root.
-        conf_file="$(get_nginx_conf_file "${NGINX_CONF_ROOT}" "${REPO_SLUG}" "${ENV_SLUG}" "${BRANCH_SLUG}")"
-
+        # Validate the upstream port is a number in 1-65535 (10# reads leading zeros as decimal, not octal)
         if [[ ! "${UPSTREAM_PORT}" =~ ^[0-9]{1,5}$ ]] || (( 10#${UPSTREAM_PORT} < 1 || 10#${UPSTREAM_PORT} > 65535 )); then
           echo "::error::upstream_port='${UPSTREAM_PORT}' is not a port number in 1-65535"
           exit 1
         fi
 
-        server_domain="${BRANCH_SLUG}.${ENV_SLUG}.${REPO_SLUG}.${SERVER_DOMAIN_SUFFIX}"
-        # The domain lands in the nginx config's server_name and in $GITHUB_OUTPUT, so it must be a plain
-        # DNS name: no whitespace, ';' or newline to inject config directives or extra outputs. Since the
-        # slugs hold no '.', this also covers the suffix. And slugify doesn't cap length: nginx would accept
-        # an over-long name, but DNS and certificate issuance wouldn't, so this fails on a label over
-        # 63 chars or a whole name over 253.
-        validate_domain_name server_domain
+        # Resolved before taking the lock, so bad input fails fast
+        server_domain="$(get_server_domain "${SERVER_DOMAIN_SUFFIX}" "${REPO_SLUG}" "${ENV_SLUG}" "${BRANCH_SLUG}")"
+        conf_file="$(get_nginx_conf_file "${NGINX_CONF_ROOT}" "${REPO_SLUG}" "${ENV_SLUG}" "${BRANCH_SLUG}")"
 
-        # 'nginx -t' tests every config on the host, not just this one, so a concurrent job's half-written
-        # or broken config would fail it and make this job roll back a good config. Hold the host's nginx
-        # lock from here through the reload; util/undeploy-nginx-reverse-proxy takes the same lock.
+        # Hold the host's nginx lock, also taken by util/undeploy-nginx-reverse-proxy, from issuing the
+        # certificate through the reload: certbot's challenge and 'nginx -t' both test every config on the host,
+        # so a concurrent job's half-written or broken config would fail them, and no concurrent job can delete
+        # the certificate between issuing it and serving it.
         acquire_host_lock nginx-conf 300
 
-        # A config nginx rejects must not stay in conf_root: every later 'nginx -t'/reload on this host,
-        # for any deployment, would fail on it. So keep a copy of the current config (outside conf_root,
-        # where nginx won't include it) to put back if the new one fails the test.
-        backup=''
-        if sudo test -e "${conf_file}"; then
-          backup="$(mktemp -p "${RUNNER_TEMP:-/tmp}")"
-          trap 'rm -f -- "${backup}"' EXIT
-          sudo cp -- "${conf_file}" "${backup}"
-        fi
+        issue_ssl_certificate "${server_domain}" ssl_certificate ssl_certificate_key
 
-        printf "${NGINX_SERVER_CONFIG_TEMPLATE}\n" "${server_domain}" "${UPSTREAM_PORT}" | sudo tee "${conf_file}" > /dev/null
+        # Construct the server block config
+        declare -A placeholders=(
+          [server_domain]="${server_domain}"
+          [upstream_port]="${UPSTREAM_PORT}"
+          [ssl_certificate]="${ssl_certificate}"
+          [ssl_certificate_key]="${ssl_certificate_key}"
+        )
+        nginx_conf="$(render_template NGINX_SERVER_CONFIG_TEMPLATE placeholders)"
 
-        if ! sudo nginx -t; then
-          if [ -n "${backup}" ]; then
-            echo "::error::nginx rejected the config; restoring the previous ${conf_file}"
-            # cp into the existing file keeps its owner and mode
-            sudo cp -- "${backup}" "${conf_file}"
-          else
-            echo "::error::nginx rejected the config; removing ${conf_file}"
-            sudo rm -f -- "${conf_file}"
-          fi
-          # Running nginx never loaded the rejected config, so it needs no reload
-          exit 1
-        fi
-
-        sudo nginx -s reload
+        configure_reverse_proxy_server "${conf_file}" "${nginx_conf}" "${server_domain}" "${BRANCH_SLUG}.${ENV_SLUG}.${REPO_SLUG}."
 
         echo "server_domain=${server_domain}" >> "$GITHUB_OUTPUT"
         echo "conf_file=${conf_file}" >> "$GITHUB_OUTPUT"
 
-        echo "Branch \`${BRANCH_SLUG}\` (\`${ENV_SLUG}\`) is reachable at \`${server_domain}\`" >> "$GITHUB_STEP_SUMMARY"
+        echo "Branch \`${BRANCH_SLUG}\` (\`${ENV_SLUG}\`) is reachable at \`http://${server_domain}\` and \`https://${server_domain}\`" >> "$GITHUB_STEP_SUMMARY"
