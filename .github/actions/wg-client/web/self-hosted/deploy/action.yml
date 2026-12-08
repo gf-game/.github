@@ -146,7 +146,7 @@ runs:
         env: ${{ inputs.env_name }}
 
     - name: Deploy reverse proxy server
-      uses: gf-game/.github/.github/actions/util/deploy-nginx-reverse-proxy@d9ba9bc5803863564bfffb27026b98660cbdcfc4
+      uses: gf-game/.github/.github/actions/util/deploy-nginx-reverse-proxy@5f64ffe9e9687b759b617e4b9c169fc996ef7194
       with:
         nginx_server_config_template: ${{ inputs.nginx_server_config_template }}
         nginx_conf_root: ${{ inputs.nginx_conf_root }}
