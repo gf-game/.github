@@ -138,3 +138,50 @@ validate_file_name() {
         return 1
     fi
 }
+
+# Usage: rendered=$(render_template TEMPLATE_VAR_NAME VALUES_ARRAY_NAME)
+# Prints $TEMPLATE_VAR_NAME with each '{{<key>}}' replaced by the value of <key> in the associative array
+# VALUES_ARRAY_NAME, each value taken literally. The values aren't escaped, so the caller must make sure
+# they can't inject anything into the rendered text.
+# Fails if the template doesn't use one of the array's keys, or holds a '{{...}}' that isn't one of them.
+render_template() {
+    local template_var="$1"
+    local values_var="$2"
+
+    # Guard the indirect expansion and the nameref below: an invalid name is a fatal expansion error
+    # that exits the whole (non-interactive) shell instead of returning non-zero.
+    local name_pattern='^[A-Za-z_][A-Za-z0-9_]*$'
+    if [[ ! "${template_var}" =~ $name_pattern ]]; then
+        echo "::error::render_template: '${template_var}' is not a valid variable name (pass the name, not the value)" >&2
+        return 1
+    fi
+    if [[ ! "${values_var}" =~ $name_pattern ]]; then
+        echo "::error::render_template: '${values_var}' is not a valid variable name (pass the name, not the value)" >&2
+        return 1
+    fi
+    # The nameref below would refer to itself if the caller's array had its name
+    if [ "${values_var}" = _render_template_values ]; then
+        echo "::error::render_template: the values array can't be named '${values_var}'" >&2
+        return 1
+    fi
+
+    local -n _render_template_values="${values_var}"
+    local rendered="${!template_var:-}"
+
+    local key
+    for key in "${!_render_template_values[@]}"; do
+        if [[ "${rendered}" != *"{{${key}}}"* ]]; then
+            echo "::error::render_template: ${template_var} doesn't use the placeholder {{${key}}}" >&2
+            return 1
+        fi
+        # The quoted replacement is taken literally, so an '&' in it isn't the matched text (bash 5.2+)
+        rendered="${rendered//"{{${key}}}"/"${_render_template_values[${key}]}"}"
+    done
+
+    if [[ "${rendered}" =~ \{\{[^}]*\}\} ]]; then
+        echo "::error::render_template: ${template_var} has an unknown placeholder ${BASH_REMATCH[0]}" >&2
+        return 1
+    fi
+
+    printf '%s' "${rendered}"
+}

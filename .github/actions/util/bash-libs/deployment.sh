@@ -63,3 +63,25 @@ get_nginx_conf_file() {
     # validate_abs_path keeps a bare "/" as-is, so drop it here to avoid a leading "//".
     printf '%s' "${nginx_conf_root%/}/${repo_slug}_${env_slug}_${branch_slug}.conf"
 }
+
+# Usage: server_domain=$(get_server_domain <server-domain-suffix> <repo-slug> <env-slug> <branch-slug>)
+# Prints the domain the given env/branch deployment is served at, in the pattern
+# "<branch_slug>.<env_slug>.<repo_slug>.<server_domain_suffix>".
+# Fails if <repo-slug>, <env-slug> or <branch-slug> isn't a valid slug, or the result isn't a valid DNS name.
+get_server_domain() {
+    local server_domain_suffix="$1"
+
+    local repo_slug="$2"
+    validate_slug repo_slug || return 1
+
+    local env_slug="$3"
+    validate_slug env_slug || return 1
+
+    local branch_slug="$4"
+    validate_slug branch_slug || return 1
+
+    local server_domain="${branch_slug}.${env_slug}.${repo_slug}.${server_domain_suffix}"
+    validate_domain_name server_domain || return 1
+
+    printf '%s' "${server_domain}"
+}

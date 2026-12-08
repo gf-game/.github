@@ -21,7 +21,7 @@ inputs:
     description: Slug of the environment being deployed into
     required: true
   nginx_server_config_template:
-    description: printf template for the nginx server block config
+    description: Template of the nginx server block config, see util/deploy-nginx-reverse-proxy for its placeholders
     required: true
   server_domain_suffix:
     description: Domain suffix appended to the branch/env/repo subdomain
