@@ -64,7 +64,7 @@ runs:
         && steps.vars.outputs.branch_slug != ''
         && steps.vars.outputs.repo_slug != ''
         && steps.vars.outputs.env_slug != ''
-      uses: gf-game/.github/.github/actions/util/undeploy-nginx-reverse-proxy@afcca9f41baecd1fa97c960f1a3f9175a9e54f4d
+      uses: gf-game/.github/.github/actions/util/undeploy-nginx-reverse-proxy@5f64ffe9e9687b759b617e4b9c169fc996ef7194
       with:
         nginx_conf_root: ${{ inputs.nginx_conf_root }}
         repo_slug: ${{ steps.vars.outputs.repo_slug }}
