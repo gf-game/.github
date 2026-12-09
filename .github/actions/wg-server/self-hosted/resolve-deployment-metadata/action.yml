@@ -83,8 +83,8 @@ runs:
         GITHUB_REPOSITORY: ${{ github.repository }}
         ENV_NAME: ${{ inputs.env_name }}
         DEPLOY_FILE_ROOT: ${{ inputs.deploy_file_root }}
-        STRING_LIB: ${{ github.action_path }}/../../util/bash-libs/string.sh
-        DEPLOYMENT_LIB: ${{ github.action_path }}/../../util/bash-libs/deployment.sh
+        STRING_LIB: ${{ github.action_path }}/../../../util/bash-libs/string.sh
+        DEPLOYMENT_LIB: ${{ github.action_path }}/../../../util/bash-libs/deployment.sh
       run: |
         source "$STRING_LIB"
         source "$DEPLOYMENT_LIB"
