@@ -17,6 +17,9 @@ inputs:
   app_version:
     description: "Application version (semantic version, e.g. 1.2.3)"
     required: true
+  version_code:
+    description: "Android version code (positive integer, must increase for each Google Play release)"
+    required: true
   client_dir:
     description: "Path to the client, relative to the repo root"
     required: true
@@ -58,6 +61,9 @@ outputs:
   app_version:
     description: "Application version"
     value: ${{ inputs.app_version }}
+  version_code:
+    description: "Android version code"
+    value: ${{ inputs.version_code }}
   app_sn:
     description: "Resolved application serial number"
     value: ${{ steps.app_sn.outputs.value }}
@@ -263,8 +269,29 @@ runs:
         BUILD_PATH: ${{ steps.env.outputs.build_path }}
         PLATFORM: ${{ steps.env.outputs.platform }}
         IMAGE_TAG: ${{ steps.env.outputs.image_tag }}
+        APP_VERSION: ${{ inputs.app_version }}
+        VERSION_CODE: ${{ inputs.version_code }}
       run: |
         set -euo pipefail
+
+        # --------------------------------------------------
+        # 0. Validate Android version inputs
+        # --------------------------------------------------
+
+        if [[ ! "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error::Invalid app_version '$APP_VERSION'. Expected semantic version X.Y.Z."
+          exit 1
+        fi
+
+        if [[ ! "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+          echo "::error::Invalid version_code '$VERSION_CODE'. Expected a positive integer."
+          exit 1
+        fi
+
+        if (( VERSION_CODE > 2100000000 )); then
+          echo "::error::version_code exceeds Google Play maximum (2100000000)."
+          exit 1
+        fi
 
         PROJ_DIR="$BUILD_PATH/$PLATFORM/proj"
         OUTPUT_DIR="$BUILD_PATH/$PLATFORM/artifacts"
@@ -330,7 +357,47 @@ runs:
         echo "Project: $PROJECT_NAME"
 
         # --------------------------------------------------
-        # 5. Define native output paths
+        # 5. Apply Android version to the generated Gradle module
+        # --------------------------------------------------
+        # Cocos Creator generates/refreshes the Android native project during
+        # the CLI --build above. Apply the versions only after that step,
+        # otherwise the generated Gradle file may be overwritten.
+        #
+        # This is the app module referenced by the exported Google Play project.
+        ANDROID_APP_GRADLE="$PROJECT_PATH/native/engine/$PLATFORM/app/build.gradle"
+
+        if [ ! -f "$ANDROID_APP_GRADLE" ]; then
+          echo "::error::Android app build.gradle not found after Cocos build: $ANDROID_APP_GRADLE"
+          echo "Check the exported project's settings.gradle and Android app module path."
+          exit 1
+        fi
+
+        CODE_DECLARATIONS=$(grep -Ec '^[[:space:]]*versionCode[[:space:]]+[0-9]+[[:space:]]*$' "$ANDROID_APP_GRADLE" || true)
+        NAME_DECLARATIONS=$(grep -Ec '^[[:space:]]*versionName[[:space:]]+"[^"]*"[[:space:]]*$' "$ANDROID_APP_GRADLE" || true)
+
+        if [ "$CODE_DECLARATIONS" -ne 1 ]; then
+          echo "::error::Expected exactly one numeric versionCode declaration in $ANDROID_APP_GRADLE; found $CODE_DECLARATIONS."
+          exit 1
+        fi
+
+        if [ "$NAME_DECLARATIONS" -ne 1 ]; then
+          echo "::error::Expected exactly one quoted versionName declaration in $ANDROID_APP_GRADLE; found $NAME_DECLARATIONS."
+          exit 1
+        fi
+
+        sed -i -E \\
+          "s/^([[:space:]]*versionCode[[:space:]]+)[0-9]+([[:space:]]*)$/\\1${VERSION_CODE}\\2/" \\
+          "$ANDROID_APP_GRADLE"
+
+        sed -i -E \\
+          "s/^([[:space:]]*versionName[[:space:]]+\")[^\"]*(\"[[:space:]]*)$/\1${APP_VERSION}\2/" \
+          "$ANDROID_APP_GRADLE"
+
+        echo "Applied Android version:"
+        grep -E '^[[:space:]]*version(Code|Name)[[:space:]]+' "$ANDROID_APP_GRADLE"
+
+        # --------------------------------------------------
+        # 6. Define native output paths
         # --------------------------------------------------
 
         APK_DIR="$PROJ_DIR/build/$PROJECT_NAME/outputs/apk/release"
@@ -340,13 +407,13 @@ runs:
         AAB="$AAB_DIR/$PROJECT_NAME-release.aab"
 
         # --------------------------------------------------
-        # 6. Clean previous native APK / AAB
+        # 7. Clean previous native APK / AAB
         # --------------------------------------------------
 
         rm -f "$APK_DIR"/*.apk "$AAB_DIR"/*.aab
 
         # --------------------------------------------------
-        # 7. Prepare artifact directory
+        # 8. Prepare artifact directory
         # --------------------------------------------------
 
         mkdir -p "$OUTPUT_DIR"
@@ -359,7 +426,7 @@ runs:
         echo "Windows path: $OUTPUT_DIR_WIN"
 
         # --------------------------------------------------
-        # 8. Gradle build
+        # 9. Gradle build
         # --------------------------------------------------
 
         cd "$PROJ_DIR"
@@ -373,7 +440,7 @@ runs:
         ./gradlew.bat assembleRelease bundleRelease --stacktrace
 
         # --------------------------------------------------
-        # 9. Verify native outputs
+        # 10. Verify native outputs
         # --------------------------------------------------
 
         if [ ! -f "$APK" ]; then
@@ -387,14 +454,14 @@ runs:
         fi
 
         # --------------------------------------------------
-        # 10. Copy and rename artifacts
+        # 11. Copy and rename artifacts
         # --------------------------------------------------
 
         cp "$APK" "$OUTPUT_DIR/${IMAGE_TAG}.apk"
         cp "$AAB" "$OUTPUT_DIR/${IMAGE_TAG}.aab"
 
         # --------------------------------------------------
-        # 11. Export GitHub Actions outputs
+        # 12. Export GitHub Actions outputs
         # --------------------------------------------------
 
         echo "project_name=$PROJECT_NAME" >> "$GITHUB_OUTPUT"
