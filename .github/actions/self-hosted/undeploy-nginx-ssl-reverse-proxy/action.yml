@@ -1,6 +1,6 @@
-name: Undeploy nginx reverse proxy
+name: Undeploy nginx SSL reverse proxy
 description: >
-  Remove the nginx server block util/deploy-nginx-reverse-proxy wrote for the repo/env/branch,
+  Remove the nginx server block self-hosted/deploy-nginx-ssl-reverse-proxy wrote for the repo/env/branch,
   '<nginx-conf-root>/<repo-slug>_<env-slug>_<branch-slug>.conf', reload nginx, then delete the
   SSL certificate of the domain the server block served (certbot lineage named after the domain,
   read from the server block's 'server_name')
@@ -29,11 +29,11 @@ runs:
         REPO_SLUG: ${{ inputs.repo_slug }}
         ENV_SLUG: ${{ inputs.env_slug }}
         BRANCH_SLUG: ${{ inputs.branch_slug }}
-        PATH_LIB: ${{ github.action_path }}/../bash-libs/path.sh
-        STRING_LIB: ${{ github.action_path }}/../bash-libs/string.sh
-        LOCK_LIB: ${{ github.action_path }}/../bash-libs/lock.sh
-        DEPLOYMENT_LIB: ${{ github.action_path }}/../bash-libs/deployment.sh
-        NGINX_LIB: ${{ github.action_path }}/../bash-libs/nginx.sh
+        PATH_LIB: ${{ github.action_path }}/../../util/bash-libs/path.sh
+        STRING_LIB: ${{ github.action_path }}/../../util/bash-libs/string.sh
+        LOCK_LIB: ${{ github.action_path }}/../../util/bash-libs/lock.sh
+        DEPLOYMENT_LIB: ${{ github.action_path }}/../../util/bash-libs/deployment.sh
+        NGINX_LIB: ${{ github.action_path }}/../../util/bash-libs/nginx.sh
       run: |
         source "${PATH_LIB}"
         source "${STRING_LIB}"
@@ -41,13 +41,13 @@ runs:
         source "${DEPLOYMENT_LIB}"
         source "${NGINX_LIB}"
 
-        # Same path util/deploy-nginx-reverse-proxy writes; get_nginx_conf_file fails unless the slugs are strict
-        # slugs, so the path can't reach outside the conf root. Resolved before taking the lock, so bad input
-        # fails fast.
+        # Same path self-hosted/deploy-nginx-ssl-reverse-proxy writes; get_nginx_conf_file fails unless the slugs
+        # are strict slugs, so the path can't reach outside the conf root. Resolved before taking the lock, so bad
+        # input fails fast.
         conf_file="$(get_nginx_conf_file "${NGINX_CONF_ROOT}" "${REPO_SLUG}" "${ENV_SLUG}" "${BRANCH_SLUG}")"
 
-        # Same host-wide lock as util/deploy-nginx-reverse-proxy, held by this shell from reading the server
-        # block through deleting its certificate: a concurrent deploy can't rewrite the server block between
+        # Same host-wide lock as self-hosted/deploy-nginx-ssl-reverse-proxy, held by this shell from reading the
+        # server block through deleting its certificate: a concurrent deploy can't rewrite the server block between
         # reading its domain and removing it, its half-written or broken config can't fail 'nginx -t', and a
         # concurrent deploy of this branch can't put the certificate back into use between the reload and the
         # deletion.
@@ -61,7 +61,8 @@ runs:
         if sudo test -e "${conf_file}"; then
           server_domain="$(get_server_domain_from_conf "${conf_file}")"
 
-          # Delete only a certificate of this deployment's own subdomain, as util/deploy-nginx-reverse-proxy does
+          # Delete only a certificate of this deployment's own subdomain, as
+          # self-hosted/deploy-nginx-ssl-reverse-proxy does
           if [[ "${server_domain}" != "${BRANCH_SLUG}.${ENV_SLUG}.${REPO_SLUG}."* ]]; then
             echo "::warning::${conf_file} serves ${server_domain}, not a subdomain of '${BRANCH_SLUG}.${ENV_SLUG}.${REPO_SLUG}', so its SSL certificate won't be deleted"
             server_domain=''
