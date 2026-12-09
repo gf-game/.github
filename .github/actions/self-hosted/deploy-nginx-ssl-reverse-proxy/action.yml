@@ -1,4 +1,4 @@
-name: Deploy nginx reverse proxy
+name: Deploy nginx SSL reverse proxy
 description: >
   Issue a certificate for the deployment's server domain with certbot's nginx plugin, then write an
   nginx server block from the template routing that domain to a host port, and reload nginx
@@ -52,11 +52,11 @@ runs:
         ENV_SLUG: ${{ inputs.env_slug }}
         BRANCH_SLUG: ${{ inputs.branch_slug }}
         UPSTREAM_PORT: ${{ inputs.upstream_port }}
-        PATH_LIB: ${{ github.action_path }}/../bash-libs/path.sh
-        STRING_LIB: ${{ github.action_path }}/../bash-libs/string.sh
-        LOCK_LIB: ${{ github.action_path }}/../bash-libs/lock.sh
-        DEPLOYMENT_LIB: ${{ github.action_path }}/../bash-libs/deployment.sh
-        NGINX_LIB: ${{ github.action_path }}/../bash-libs/nginx.sh
+        PATH_LIB: ${{ github.action_path }}/../../util/bash-libs/path.sh
+        STRING_LIB: ${{ github.action_path }}/../../util/bash-libs/string.sh
+        LOCK_LIB: ${{ github.action_path }}/../../util/bash-libs/lock.sh
+        DEPLOYMENT_LIB: ${{ github.action_path }}/../../util/bash-libs/deployment.sh
+        NGINX_LIB: ${{ github.action_path }}/../../util/bash-libs/nginx.sh
       run: |
         source "${PATH_LIB}"
         source "${STRING_LIB}"
@@ -74,7 +74,7 @@ runs:
         server_domain="$(get_server_domain "${SERVER_DOMAIN_SUFFIX}" "${REPO_SLUG}" "${ENV_SLUG}" "${BRANCH_SLUG}")"
         conf_file="$(get_nginx_conf_file "${NGINX_CONF_ROOT}" "${REPO_SLUG}" "${ENV_SLUG}" "${BRANCH_SLUG}")"
 
-        # Hold the host's nginx lock, also taken by util/undeploy-nginx-reverse-proxy, from issuing the
+        # Hold the host's nginx lock, also taken by self-hosted/undeploy-nginx-ssl-reverse-proxy, from issuing the
         # certificate through the reload: certbot's challenge and 'nginx -t' both test every config on the host,
         # so a concurrent job's half-written or broken config would fail them, and no concurrent job can delete
         # the certificate between issuing it and serving it.
