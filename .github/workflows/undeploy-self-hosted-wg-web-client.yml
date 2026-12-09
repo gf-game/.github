@@ -56,7 +56,7 @@ jobs:
         env: ${{ fromJSON(needs.resolve-metadata.outputs.envs) }}
     steps:
       - name: Undeploy
-        uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/undeploy@6ee215e966e5230d225844dcc0caeb264584343d
+        uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/undeploy@7b0aed2ae5568065eec67dce5e3893fa0a02c02c
         with:
           project_name: ${{ matrix.env.project_name }}
           repo_slug: ${{ needs.resolve-metadata.outputs.repo_slug }}
