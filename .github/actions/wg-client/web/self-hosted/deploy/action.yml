@@ -20,14 +20,8 @@ inputs:
   env_slug:
     description: Slug of the environment being deployed into
     required: true
-  repository:
-    description: Repository (owner/name) the web client image was built from, as hashed into the app SN
-    required: true
   repo_slug:
     description: URL-safe slug of the source repository
-    required: true
-  branch_name:
-    description: Bare name of the source branch, as hashed into the app SN
     required: true
   branch_slug:
     description: URL-safe slug of the source branch
@@ -59,8 +53,11 @@ inputs:
   app_config:
     description: The content of app config
     required: true
-  app_config_bucket:
-    description: Name of the GCS bucket to upload the app config into (without the gs:// scheme)
+  app_config_link_root:
+    description: Root directory to hold app config links
+    required: true
+  app_config_root:
+    description: Root directory to hold app config files
     required: true
   portal_url:
     description: URL of the portal to add to the app config
@@ -128,22 +125,23 @@ runs:
         env_slug: ${{ inputs.env_slug }}
 
     - name: Deploy app config
-      uses: gf-game/.github/.github/actions/gcp/deploy-app-config@a853b788f1c635dd3303d2edceee39ca40f89fea
+      uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/deploy-app-config@006562fea9bc428d3dd378d67945678dbc4b41e7
       with:
         app_config: ${{ inputs.app_config }}
-        bucket: ${{ inputs.app_config_bucket }}
+        app_config_link_root: ${{ inputs.app_config_link_root }}
+        app_config_root: ${{ inputs.app_config_root }}
         app_sn: ${{ inputs.app_sn }}
-        repository: ${{ inputs.repository }}
-        branch: ${{ inputs.branch_name }}
+        portal_url: ${{ inputs.portal_url }}
+        game_server_url: ${{ inputs.game_server_url }}
+        bundle_cdn_url: ${{ inputs.bundle_cdn_url }}
+        bundle_artifact_name: ${{ inputs.bundle_artifact_name }}
+        bundle_registry_sn: ${{ inputs.bundle_registry_sn }}
+        repo_slug: ${{ inputs.repo_slug }}
+        branch_slug: ${{ inputs.branch_slug }}
+        env_slug: ${{ inputs.env_slug }}
         cocos_version: ${{ inputs.cocos_version }}
         platform: ${{ inputs.platform }}
         app_version: ${{ inputs.app_version }}
-        portal_url: ${{ inputs.portal_url }}
-        game_server_url: ${{ inputs.game_server_url }}
-        include_bundle_cdn_url: ${{ inputs.bundle_artifact_name != '' }}
-        bundle_cdn_url: ${{ inputs.bundle_cdn_url }}
-        bundle_registry_sn: ${{ inputs.bundle_registry_sn }}
-        env: ${{ inputs.env_name }}
 
     - name: Deploy reverse proxy server
       uses: gf-game/.github/.github/actions/self-hosted/deploy-nginx-reverse-proxy@9e5bbb72f853629e14c45b823582be8fcb629656
