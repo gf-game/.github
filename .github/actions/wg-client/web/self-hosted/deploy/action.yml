@@ -72,7 +72,7 @@ inputs:
     description: URL template of the bundle CDN to add to the app config
     required: true
   nginx_server_config_template:
-    description: Template of the nginx server block config, see util/deploy-nginx-reverse-proxy for its placeholders
+    description: Template of the nginx server block config, see self-hosted/deploy-nginx-reverse-proxy for its placeholders
     required: true
   server_domain_suffix:
     description: Domain suffix appended to the branch/env/repo subdomain
@@ -146,7 +146,7 @@ runs:
         env: ${{ inputs.env_name }}
 
     - name: Deploy reverse proxy server
-      uses: gf-game/.github/.github/actions/util/deploy-nginx-reverse-proxy@5f64ffe9e9687b759b617e4b9c169fc996ef7194
+      uses: gf-game/.github/.github/actions/self-hosted/deploy-nginx-reverse-proxy@9e5bbb72f853629e14c45b823582be8fcb629656
       with:
         nginx_server_config_template: ${{ inputs.nginx_server_config_template }}
         nginx_conf_root: ${{ inputs.nginx_conf_root }}
