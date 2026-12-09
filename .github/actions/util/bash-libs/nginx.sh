@@ -6,7 +6,7 @@ unset _nginx_lib_dir
 # Usage: server_domain=$(get_server_domain_from_conf <conf-file>)
 # Prints the domain the nginx server block config <conf-file> serves: the one name its 'server_name'
 # directives give. Reads it with sudo, as the runner user may not be able to see into the conf root.
-# Only reads a directive written on one line, as util/deploy-nginx-reverse-proxy's templates write it.
+# Only reads a directive that starts a line and ends on that same line.
 # Fails if <conf-file> isn't a safe absolute path or can't be read, its 'server_name' directives don't give
 # exactly one name, or that name isn't a valid DNS name.
 get_server_domain_from_conf() {
@@ -185,8 +185,8 @@ remove_reverse_proxy_server() {
     local conf_file="$1"
     conf_file=$(validate_abs_path conf_file) || return 1
 
-    # sudo, as in util/deploy-nginx-reverse-proxy: the runner user may not be able to see into the
-    # conf root, and a plain test would then miss the file and leave its route live
+    # sudo: the runner user may not be able to see into the conf root, and a plain test would then
+    # miss the file and leave its route live
     local removed
     if sudo test -e "${conf_file}"; then
         echo "Removing ${conf_file}"

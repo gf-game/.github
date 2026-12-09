@@ -18,13 +18,13 @@ inputs:
     description: Domain suffix appended to the branch/env/repo subdomain
     required: true
   repo_slug:
-    description: URL-safe slug of the source repository
+    description: Slug ([a-z0-9-] only) of the source repository
     required: true
   env_slug:
-    description: Slug of the environment being deployed into
+    description: Slug ([a-z0-9-] only) of the environment being deployed into
     required: true
   branch_slug:
-    description: URL-safe slug of the source branch
+    description: Slug ([a-z0-9-] only) of the source branch
     required: true
   upstream_port:
     description: Host port the server block proxies to
