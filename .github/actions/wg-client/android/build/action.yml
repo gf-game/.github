@@ -385,13 +385,9 @@ runs:
           exit 1
         fi
 
-        sed -i -E \\
-          "s/^([[:space:]]*versionCode[[:space:]]+)[0-9]+([[:space:]]*)$/\\1${VERSION_CODE}\\2/" \\
-          "$ANDROID_APP_GRADLE"
+        sed -i -E "s/^([[:space:]]*versionCode[[:space:]]+)[0-9]+([[:space:]]*)$/\\1${VERSION_CODE}\\2/" "$ANDROID_APP_GRADLE"
 
-        sed -i -E \\
-          "s/^([[:space:]]*versionName[[:space:]]+\")[^\"]*(\"[[:space:]]*)$/\1${APP_VERSION}\2/" \
-          "$ANDROID_APP_GRADLE"
+        sed -i -E "s/^([[:space:]]*versionName[[:space:]]+\")[^\"]*(\"[[:space:]]*)$/\\1${APP_VERSION}\\2/" "$ANDROID_APP_GRADLE"
 
         echo "Applied Android version:"
         grep -E '^[[:space:]]*version(Code|Name)[[:space:]]+' "$ANDROID_APP_GRADLE"
