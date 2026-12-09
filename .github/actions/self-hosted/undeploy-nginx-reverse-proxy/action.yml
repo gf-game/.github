@@ -1,0 +1,53 @@
+name: Undeploy nginx reverse proxy
+description: >
+  Remove the nginx server block self-hosted/deploy-nginx-reverse-proxy wrote for the repo/env/branch,
+  '<nginx-conf-root>/<repo-slug>_<env-slug>_<branch-slug>.conf', then reload nginx. Deletes no
+  certificate: undeploy an SSL deployment with self-hosted/undeploy-nginx-ssl-reverse-proxy instead,
+  or its certificate is left behind and keeps renewing
+
+inputs:
+  nginx_conf_root:
+    description: Directory on the deploy host holding nginx server block configs
+    required: true
+  repo_slug:
+    description: Slug ([a-z0-9-] only) of the source repository
+    required: true
+  env_slug:
+    description: Slug ([a-z0-9-] only) of the environment being undeployed from
+    required: true
+  branch_slug:
+    description: Slug ([a-z0-9-] only) of the source branch
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Undeploy reverse proxy server
+      shell: bash
+      env:
+        NGINX_CONF_ROOT: ${{ inputs.nginx_conf_root }}
+        REPO_SLUG: ${{ inputs.repo_slug }}
+        ENV_SLUG: ${{ inputs.env_slug }}
+        BRANCH_SLUG: ${{ inputs.branch_slug }}
+        PATH_LIB: ${{ github.action_path }}/../../util/bash-libs/path.sh
+        STRING_LIB: ${{ github.action_path }}/../../util/bash-libs/string.sh
+        LOCK_LIB: ${{ github.action_path }}/../../util/bash-libs/lock.sh
+        DEPLOYMENT_LIB: ${{ github.action_path }}/../../util/bash-libs/deployment.sh
+        NGINX_LIB: ${{ github.action_path }}/../../util/bash-libs/nginx.sh
+      run: |
+        source "${PATH_LIB}"
+        source "${STRING_LIB}"
+        source "${LOCK_LIB}"
+        source "${DEPLOYMENT_LIB}"
+        source "${NGINX_LIB}"
+
+        # Same path self-hosted/deploy-nginx-reverse-proxy writes; get_nginx_conf_file fails unless the slugs
+        # are strict slugs, so the path can't reach outside the conf root. Resolved before taking the lock, so
+        # bad input fails fast.
+        conf_file="$(get_nginx_conf_file "${NGINX_CONF_ROOT}" "${REPO_SLUG}" "${ENV_SLUG}" "${BRANCH_SLUG}")"
+
+        # Same host-wide lock as self-hosted/deploy-nginx-reverse-proxy, so a concurrent deploy's half-written
+        # or broken config can't fail this 'nginx -t', held from the removal through the reload
+        acquire_host_lock nginx-conf 300
+
+        remove_reverse_proxy_server "${conf_file}"

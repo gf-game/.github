@@ -1,0 +1,95 @@
+name: Deploy nginx reverse proxy
+description: >
+  Write an nginx server block from the template routing the deployment's server domain to a host port,
+  and reload nginx. Plain HTTP: no certificate is issued (see self-hosted/deploy-nginx-ssl-reverse-proxy
+  for HTTPS). Both variants write the same server block file, so undeploy with the variant that deployed:
+  self-hosted/undeploy-nginx-reverse-proxy doesn't delete the certificate of an SSL deployment
+
+inputs:
+  nginx_server_config_template:
+    description: >
+      Template of the nginx server block config. Each placeholder is replaced with its value:
+      '{{server_domain}}' the server domain, '{{upstream_port}}' the upstream port. Every placeholder
+      must be used, and no other '{{...}}' may appear
+    required: true
+  nginx_conf_root:
+    description: Directory on the deploy host holding nginx server block configs
+    required: true
+  server_domain_suffix:
+    description: Domain suffix appended to the branch/env/repo subdomain
+    required: true
+  repo_slug:
+    description: Slug ([a-z0-9-] only) of the source repository
+    required: true
+  env_slug:
+    description: Slug ([a-z0-9-] only) of the environment being deployed into
+    required: true
+  branch_slug:
+    description: Slug ([a-z0-9-] only) of the source branch
+    required: true
+  upstream_port:
+    description: Host port the server block proxies to
+    required: true
+
+outputs:
+  server_domain:
+    description: Domain the server block serves
+    value: ${{ steps.deploy.outputs.server_domain }}
+  conf_file:
+    description: Path of the written nginx server block config on the deploy host
+    value: ${{ steps.deploy.outputs.conf_file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Deploy reverse proxy server
+      id: deploy
+      shell: bash
+      env:
+        NGINX_SERVER_CONFIG_TEMPLATE: ${{ inputs.nginx_server_config_template }}
+        NGINX_CONF_ROOT: ${{ inputs.nginx_conf_root }}
+        SERVER_DOMAIN_SUFFIX: ${{ inputs.server_domain_suffix }}
+        REPO_SLUG: ${{ inputs.repo_slug }}
+        ENV_SLUG: ${{ inputs.env_slug }}
+        BRANCH_SLUG: ${{ inputs.branch_slug }}
+        UPSTREAM_PORT: ${{ inputs.upstream_port }}
+        PATH_LIB: ${{ github.action_path }}/../../util/bash-libs/path.sh
+        STRING_LIB: ${{ github.action_path }}/../../util/bash-libs/string.sh
+        LOCK_LIB: ${{ github.action_path }}/../../util/bash-libs/lock.sh
+        DEPLOYMENT_LIB: ${{ github.action_path }}/../../util/bash-libs/deployment.sh
+        NGINX_LIB: ${{ github.action_path }}/../../util/bash-libs/nginx.sh
+      run: |
+        source "${PATH_LIB}"
+        source "${STRING_LIB}"
+        source "${LOCK_LIB}"
+        source "${DEPLOYMENT_LIB}"
+        source "${NGINX_LIB}"
+
+        # Validate the upstream port is a number in 1-65535 (10# reads leading zeros as decimal, not octal)
+        if [[ ! "${UPSTREAM_PORT}" =~ ^[0-9]{1,5}$ ]] || (( 10#${UPSTREAM_PORT} < 1 || 10#${UPSTREAM_PORT} > 65535 )); then
+          echo "::error::upstream_port='${UPSTREAM_PORT}' is not a port number in 1-65535"
+          exit 1
+        fi
+
+        # Resolved before taking the lock, so bad input fails fast
+        server_domain="$(get_server_domain "${SERVER_DOMAIN_SUFFIX}" "${REPO_SLUG}" "${ENV_SLUG}" "${BRANCH_SLUG}")"
+        conf_file="$(get_nginx_conf_file "${NGINX_CONF_ROOT}" "${REPO_SLUG}" "${ENV_SLUG}" "${BRANCH_SLUG}")"
+
+        # Construct the server block config
+        declare -A placeholders=(
+          [server_domain]="${server_domain}"
+          [upstream_port]="${UPSTREAM_PORT}"
+        )
+        nginx_conf="$(render_template NGINX_SERVER_CONFIG_TEMPLATE placeholders)"
+
+        # 'nginx -t' tests every config on the host, so a concurrent job's half-written or broken config would
+        # fail it and make this job roll back a good config. Hold the host's nginx lock, also taken by
+        # self-hosted/undeploy-nginx-reverse-proxy and the SSL variants, through the reload.
+        acquire_host_lock nginx-conf 300
+
+        configure_reverse_proxy_server "${conf_file}" "${nginx_conf}" "${server_domain}" "${BRANCH_SLUG}.${ENV_SLUG}.${REPO_SLUG}."
+
+        echo "server_domain=${server_domain}" >> "$GITHUB_OUTPUT"
+        echo "conf_file=${conf_file}" >> "$GITHUB_OUTPUT"
+
+        echo "Branch \`${BRANCH_SLUG}\` (\`${ENV_SLUG}\`) is reachable at \`http://${server_domain}\`" >> "$GITHUB_STEP_SUMMARY"
