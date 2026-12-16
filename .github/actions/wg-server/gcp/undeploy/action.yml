@@ -1,0 +1,127 @@
+name: Undeploy from GCP
+description: >
+  Undeploy one env/branch pair of the server from the shared GCP Compute Engine VM over IAP ssh: stop and
+  remove its Docker Compose project, remove its nginx route and delete its deployment state. The certificate
+  and DNS records are infrastructure and stay until the game is removed from it
+
+inputs:
+  branch:
+    description: Name of the branch whose deployment to remove
+    required: true
+  env_name:
+    description: Environment to undeploy from
+    required: true
+  deploy_file_root:
+    description: Root directory on the VM for this repo's deployment state (the same one the deploy used)
+    required: true
+  nginx_conf_root:
+    description: Directory on the VM holding nginx server block configs
+    required: true
+  gcp_project_id:
+    description: GCP project of the VM
+    required: true
+  gcp_zone:
+    description: Zone of the VM
+    required: true
+  gce_instance:
+    description: Name of the Compute Engine VM
+    required: true
+  workload_identity_provider:
+    description: Full resource name of the Workload Identity Federation provider
+    required: true
+  service_account:
+    description: Email of the deployer service account to impersonate
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Compute slugs, project name, and deploy directory
+      id: vars
+      shell: bash
+      env:
+        BRANCH_NAME: ${{ inputs.branch }}
+        ENV_NAME: ${{ inputs.env_name }}
+        GITHUB_REPOSITORY: ${{ github.repository }}
+        DEPLOY_FILE_ROOT: ${{ inputs.deploy_file_root }}
+        DEPLOYMENT_LIB: ${{ github.action_path }}/../../../util/bash-libs/deployment.sh
+      run: |
+        source "${DEPLOYMENT_LIB}"
+
+        # The same computation as wg-server/self-hosted/resolve-deployment-metadata
+        branch_slug=$(slugify BRANCH_NAME)
+        REPO_NAME="${GITHUB_REPOSITORY##*/}"
+        repo_slug=$(slugify REPO_NAME)
+        env_slug=$(slugify ENV_NAME)
+        project_name=$(get_compose_project_name "${repo_slug}" "${env_slug}" "${branch_slug}")
+        deploy_file_dir=$(get_deploy_file_dir "${DEPLOY_FILE_ROOT}" "${env_slug}" "${branch_slug}")
+
+        echo "branch_slug=${branch_slug}" >> "$GITHUB_OUTPUT"
+        echo "repo_slug=${repo_slug}" >> "$GITHUB_OUTPUT"
+        echo "env_slug=${env_slug}" >> "$GITHUB_OUTPUT"
+        echo "project_name=${project_name}" >> "$GITHUB_OUTPUT"
+        echo "deploy_file_dir=${deploy_file_dir}" >> "$GITHUB_OUTPUT"
+
+    - name: Authenticate to Google Cloud
+      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      with:
+        workload_identity_provider: ${{ inputs.workload_identity_provider }}
+        service_account: ${{ inputs.service_account }}
+
+    - name: Set up gcloud
+      uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+    - name: Build undeploy bundle
+      id: bundle
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        LIB_DIR: ${{ github.action_path }}/../../../util/bash-libs
+        DEPLOY_FILE_DIR: ${{ steps.vars.outputs.deploy_file_dir }}
+        PROJECT_NAME: ${{ steps.vars.outputs.project_name }}
+        REPO_SLUG: ${{ steps.vars.outputs.repo_slug }}
+        ENV_SLUG: ${{ steps.vars.outputs.env_slug }}
+        BRANCH_SLUG: ${{ steps.vars.outputs.branch_slug }}
+        NGINX_CONF_ROOT: ${{ inputs.nginx_conf_root }}
+      run: |
+        bundle="${RUNNER_TEMP}/gcp-undeploy-bundle"
+        rm -rf "${bundle}"
+        mkdir -m 700 "${bundle}" "${bundle}/lib"
+
+        install -m 755 "${ACTION_PATH}/remote-undeploy.sh" "${bundle}/remote-undeploy.sh"
+        for lib in string path lock deployment nginx; do
+          install -m 644 "${LIB_DIR}/${lib}.sh" "${bundle}/lib/${lib}.sh"
+        done
+        {
+          printf 'DEPLOY_FILE_DIR=%q\n' "${DEPLOY_FILE_DIR}"
+          printf 'PROJECT_NAME=%q\n' "${PROJECT_NAME}"
+          printf 'REPO_SLUG=%q\n' "${REPO_SLUG}"
+          printf 'ENV_SLUG=%q\n' "${ENV_SLUG}"
+          printf 'BRANCH_SLUG=%q\n' "${BRANCH_SLUG}"
+          printf 'NGINX_CONF_ROOT=%q\n' "${NGINX_CONF_ROOT}"
+        } > "${bundle}/params.sh"
+
+        echo "dir=${bundle}" >> "$GITHUB_OUTPUT"
+
+    - name: Undeploy on the VM
+      shell: bash
+      env:
+        BUNDLE: ${{ steps.bundle.outputs.dir }}
+        GCP_PROJECT_ID: ${{ inputs.gcp_project_id }}
+        GCP_ZONE: ${{ inputs.gcp_zone }}
+        GCE_INSTANCE: ${{ inputs.gce_instance }}
+      run: |
+        set -o pipefail
+        tar -C "${BUNDLE}" -czf - . \
+          | gcloud compute ssh "${GCE_INSTANCE}" \
+              --project "${GCP_PROJECT_ID}" \
+              --zone "${GCP_ZONE}" \
+              --tunnel-through-iap \
+              --quiet \
+              --ssh-key-expire-after=1h \
+              --command 'set -eu; d="$(mktemp -d)"; trap '"'"'sudo rm -rf -- "$d"'"'"' EXIT; tar -xzf - -C "$d"; sudo -n bash "$d/remote-undeploy.sh" "$d"'
+
+    - name: Remove the local undeploy bundle
+      if: always()
+      shell: bash
+      run: rm -rf "${RUNNER_TEMP}/gcp-undeploy-bundle"
