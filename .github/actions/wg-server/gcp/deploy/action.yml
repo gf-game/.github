@@ -1,0 +1,382 @@
+name: Deploy to GCP
+description: >
+  Deploy the server to a shared GCP Compute Engine VM over IAP ssh: ensure the game's role and database on its
+  PostgreSQL VM and its ACL user on its Redis VM, run the migration, start the server via Docker Compose, wait
+  for it to be ready, and route its domain to it through the VM's nginx. TLS, DNS, the load balancer and the
+  DB/Redis VMs are static infrastructure (infra/wg-gcp-live) and are not touched here
+
+inputs:
+  deploy_file_dir:
+    description: Directory on the VM holding this env/branch pair's deployment state (resolve-deployment-metadata output)
+    required: true
+  project_name:
+    description: Docker Compose project name for this env/branch deployment (resolve-deployment-metadata output)
+    required: true
+  repo_slug:
+    description: URL-safe slug of the repository name (resolve-deployment-metadata output)
+    required: true
+  env_slug:
+    description: URL-safe slug of the environment (resolve-deployment-metadata output)
+    required: true
+  branch_slug:
+    description: URL-safe slug of the source branch (resolve-deployment-metadata output)
+    required: true
+  compose_file:
+    description: Path on the runner of the docker-compose.yml extracted from the server image (prepare-deployment-file output)
+    required: true
+  env_file:
+    description: Path on the runner of the .env file written by prepare-deployment-file
+    required: true
+  nginx_server_config_template:
+    description: >
+      Template of the nginx server block config. Each placeholder is replaced with its value:
+      '{{server_domain}}' the server domain, '{{upstream_port}}' the upstream port. Every placeholder
+      must be used, and no other '{{...}}' may appear
+    required: true
+  nginx_conf_root:
+    description: Directory on the VM holding nginx server block configs
+    required: true
+  server_domain_suffix:
+    description: Domain suffix appended to the branch/env/repo subdomain
+    required: true
+  expected_server_domain:
+    description: >
+      Domain onboarded for this game (with its certificate and DNS records). The deploy fails unless the domain
+      computed from the slugs equals it, so it never routes a domain nothing serves
+    required: true
+  gcp_project_id:
+    description: GCP project of the VM
+    required: true
+  gcp_zone:
+    description: Zone of the VM
+    required: true
+  gce_instance:
+    description: Name of the Compute Engine VM
+    required: true
+  workload_identity_provider:
+    description: Full resource name of the Workload Identity Federation provider
+    required: true
+  service_account:
+    description: Email of the deployer service account to impersonate
+    required: true
+  registry_token:
+    description: Token the VM uses to pull the images from ghcr.io (the caller's GITHUB_TOKEN)
+    required: true
+  server_memory_limit:
+    description: Optional memory limit of the server container, e.g. '1g'
+    required: false
+    default: ''
+  server_cpus:
+    description: Optional CPU limit of the server container, e.g. '1.5'
+    required: false
+    default: ''
+  ready_timeout:
+    description: Seconds to wait for the server's /readyz to succeed
+    required: false
+    default: '90'
+  db_host:
+    description: >
+      Internal IP of the game's PostgreSQL VM (its DB_HOST). When set, the game's role and database are created
+      or updated there before the migration runs (wg-ensure-game-db, over IAP). Empty: skipped
+    required: false
+    default: ''
+  db_name:
+    description: The game's database (DB_NAME); required with db_host
+    required: false
+    default: ''
+  db_user:
+    description: The game's PostgreSQL role (DB_USER); required with db_host
+    required: false
+    default: ''
+  db_password:
+    description: The role's password (DB_PASSWORD); required with db_host
+    required: false
+    default: ''
+  redis_host:
+    description: >
+      Internal IP of the game's Redis VM (its REDIS_HOST). When set, the game's ACL user is created or updated
+      there before the server starts (wg-ensure-game-redis, over IAP). Empty: skipped
+    required: false
+    default: ''
+  redis_username:
+    description: The game's Redis ACL user (REDIS_USERNAME); required with redis_host
+    required: false
+    default: ''
+  redis_key_prefix:
+    description: The game's Redis key prefix (REDIS_KEY_PREFIX); the user may only touch '<prefix>:*'. Required with redis_host
+    required: false
+    default: ''
+  redis_password:
+    description: The ACL user's password (REDIS_PASSWORD); required with redis_host
+    required: false
+    default: ''
+
+outputs:
+  server_port:
+    description: Host port the server container is published on
+    value: ${{ steps.deploy.outputs.server_port }}
+  server_domain:
+    description: Domain the server is served at
+    value: ${{ steps.deploy.outputs.server_domain }}
+
+runs:
+  using: composite
+  steps:
+    # Fail before authenticating or touching the VM if this deployment's domain wasn't onboarded:
+    # a route for it would have no certificate or DNS record behind it.
+    - name: Verify the server domain
+      shell: bash
+      env:
+        SERVER_DOMAIN_SUFFIX: ${{ inputs.server_domain_suffix }}
+        EXPECTED_SERVER_DOMAIN: ${{ inputs.expected_server_domain }}
+        REPO_SLUG: ${{ inputs.repo_slug }}
+        ENV_SLUG: ${{ inputs.env_slug }}
+        BRANCH_SLUG: ${{ inputs.branch_slug }}
+        DEPLOYMENT_LIB: ${{ github.action_path }}/../../../util/bash-libs/deployment.sh
+      run: |
+        source "${DEPLOYMENT_LIB}"
+
+        server_domain="$(get_server_domain "${SERVER_DOMAIN_SUFFIX}" "${REPO_SLUG}" "${ENV_SLUG}" "${BRANCH_SLUG}")"
+        if [ "${server_domain}" != "${EXPECTED_SERVER_DOMAIN}" ]; then
+          echo "::error::The computed domain '${server_domain}' isn't the onboarded '${EXPECTED_SERVER_DOMAIN}', so it has no certificate or DNS record. Onboard it in the GCP infrastructure first, or fix GCP_SERVER_DOMAIN."
+          exit 1
+        fi
+
+    - name: Validate resource limits and timeout
+      shell: bash
+      env:
+        SERVER_MEMORY_LIMIT: ${{ inputs.server_memory_limit }}
+        SERVER_CPUS: ${{ inputs.server_cpus }}
+        READY_TIMEOUT: ${{ inputs.ready_timeout }}
+      run: |
+        if [ -n "${SERVER_MEMORY_LIMIT}" ] && [[ ! "${SERVER_MEMORY_LIMIT}" =~ ^[0-9]+[kmg]$ ]]; then
+          echo "::error::server_memory_limit='${SERVER_MEMORY_LIMIT}' doesn't match ^[0-9]+[kmg]$"
+          exit 1
+        fi
+        if [ -n "${SERVER_CPUS}" ] && [[ ! "${SERVER_CPUS}" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+          echo "::error::server_cpus='${SERVER_CPUS}' doesn't match ^[0-9]+(\.[0-9]+)?$"
+          exit 1
+        fi
+        if [[ ! "${READY_TIMEOUT}" =~ ^[0-9]+$ ]] || (( 10#${READY_TIMEOUT} < 1 )); then
+          echo "::error::ready_timeout='${READY_TIMEOUT}' is not a positive number of seconds"
+          exit 1
+        fi
+
+    # Same rules as wg-ensure-game-db / wg-ensure-game-redis on the data VMs, checked here so a bad value fails
+    # before anything is touched.
+    - name: Validate database and Redis settings
+      shell: bash
+      env:
+        DB_HOST: ${{ inputs.db_host }}
+        DB_NAME: ${{ inputs.db_name }}
+        DB_USER: ${{ inputs.db_user }}
+        DB_PASSWORD: ${{ inputs.db_password }}
+        REDIS_HOST: ${{ inputs.redis_host }}
+        REDIS_USERNAME: ${{ inputs.redis_username }}
+        REDIS_KEY_PREFIX: ${{ inputs.redis_key_prefix }}
+        REDIS_PASSWORD: ${{ inputs.redis_password }}
+      run: |
+        ip_re='^([0-9]{1,3}\.){3}[0-9]{1,3}$'
+        failed=false
+        fail() { echo "::error::$1"; failed=true; }
+
+        # Printable ASCII on one line: the data VMs read the password as one line from stdin
+        check_password() {
+          if [ -z "$2" ]; then
+            fail "$1 is required"
+          elif LC_ALL=C grep -q '[^ -~]' <<< "$2"; then
+            fail "$1 must be printable ASCII on one line"
+          fi
+        }
+
+        if [ -n "${DB_HOST}" ]; then
+          ident_re='^[a-z_][a-z0-9_]{0,62}$'
+          [[ "${DB_HOST}" =~ $ip_re ]] || fail "db_host='${DB_HOST}' isn't an IPv4 address (the DB VM's internal IP)"
+          [[ "${DB_NAME}" =~ $ident_re ]] || fail "db_name='${DB_NAME}' doesn't match ${ident_re}"
+          [[ "${DB_USER}" =~ $ident_re ]] || fail "db_user='${DB_USER}' doesn't match ${ident_re}"
+          check_password db_password "${DB_PASSWORD}"
+        fi
+
+        if [ -n "${REDIS_HOST}" ]; then
+          user_re='^[a-z][a-z0-9_-]{0,63}$'
+          prefix_re='^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$'
+          [[ "${REDIS_HOST}" =~ $ip_re ]] || fail "redis_host='${REDIS_HOST}' isn't an IPv4 address (the Redis VM's internal IP)"
+          [[ "${REDIS_USERNAME}" =~ $user_re ]] || fail "redis_username='${REDIS_USERNAME}' doesn't match ${user_re}"
+          [[ "${REDIS_KEY_PREFIX}" =~ $prefix_re ]] || fail "redis_key_prefix='${REDIS_KEY_PREFIX}' doesn't match ${prefix_re}"
+          check_password redis_password "${REDIS_PASSWORD}"
+        fi
+
+        [ "${failed}" = false ]
+
+    - name: Authenticate to Google Cloud
+      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      with:
+        workload_identity_provider: ${{ inputs.workload_identity_provider }}
+        service_account: ${{ inputs.service_account }}
+
+    - name: Set up gcloud
+      uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+    # Before the migration, which needs them: the game's role and database on its PostgreSQL VM, and its ACL user
+    # on its Redis VM. The VM is the one labelled as a data VM whose internal IP is the game's DB_HOST /
+    # REDIS_HOST. The deployer may only sudo the wg-ensure-* script there; the password goes on its stdin, never
+    # on a command line. Idempotent: a password changed in GitHub takes effect here.
+    - name: Ensure the game's database and Redis user
+      if: inputs.db_host != '' || inputs.redis_host != ''
+      shell: bash
+      env:
+        GCP_PROJECT_ID: ${{ inputs.gcp_project_id }}
+        DB_HOST: ${{ inputs.db_host }}
+        DB_NAME: ${{ inputs.db_name }}
+        DB_USER: ${{ inputs.db_user }}
+        DB_PASSWORD: ${{ inputs.db_password }}
+        REDIS_HOST: ${{ inputs.redis_host }}
+        REDIS_USERNAME: ${{ inputs.redis_username }}
+        REDIS_KEY_PREFIX: ${{ inputs.redis_key_prefix }}
+        REDIS_PASSWORD: ${{ inputs.redis_password }}
+      run: |
+        set -o pipefail
+
+        # ensure_on_data_vm <wg-data-role label> <input name> <ip> <script> <arg>...   (password on stdin)
+        ensure_on_data_vm() {
+          local role="$1" input="$2" ip="$3" script="$4"
+          shift 4
+          local matches name zone
+
+          # Exact match on the IP here, not in the gcloud filter
+          matches="$(gcloud compute instances list \
+              --project "${GCP_PROJECT_ID}" \
+              --filter="labels.wg-data-role=${role}" \
+              --format="value(name,zone.basename(),networkInterfaces[0].networkIP)" < /dev/null \
+            | awk -v ip="${ip}" '$3 == ip { print $1, $2 }')"
+          if [ -z "${matches}" ]; then
+            echo "::error::${input}='${ip}' isn't the internal IP of a ${role} VM (see 'terraform output' in infra/wg-gcp-live)"
+            return 1
+          fi
+          if [ "$(wc -l <<< "${matches}")" -ne 1 ]; then
+            echo "::error::Several ${role} VMs have the IP ${ip}: ${matches}"
+            return 1
+          fi
+          read -r name zone <<< "${matches}"
+
+          echo "${script} on ${name} (${zone})"
+          gcloud compute ssh "${name}" \
+            --project "${GCP_PROJECT_ID}" \
+            --zone "${zone}" \
+            --tunnel-through-iap \
+            --quiet \
+            --ssh-key-expire-after=1h \
+            --command "sudo -n /usr/local/sbin/${script} $(printf '%q ' "$@")"
+        }
+
+        # Arguments were validated above, so they hold no shell metacharacters.
+        if [ -n "${DB_HOST}" ]; then
+          printf '%s\n' "${DB_PASSWORD}" \
+            | ensure_on_data_vm game-db db_host "${DB_HOST}" wg-ensure-game-db "${DB_NAME}" "${DB_USER}"
+        fi
+        if [ -n "${REDIS_HOST}" ]; then
+          printf '%s\n' "${REDIS_PASSWORD}" \
+            | ensure_on_data_vm game-redis redis_host "${REDIS_HOST}" wg-ensure-game-redis "${REDIS_USERNAME}" "${REDIS_KEY_PREFIX}"
+        fi
+
+    - name: Build deploy bundle
+      id: bundle
+      shell: bash
+      env:
+        ENV_FILE: ${{ inputs.env_file }}
+        COMPOSE_FILE: ${{ inputs.compose_file }}
+        ACTION_PATH: ${{ github.action_path }}
+        LIB_DIR: ${{ github.action_path }}/../../../util/bash-libs
+        NGINX_SERVER_CONFIG_TEMPLATE: ${{ inputs.nginx_server_config_template }}
+        REGISTRY_TOKEN: ${{ inputs.registry_token }}
+        DEPLOY_FILE_DIR: ${{ inputs.deploy_file_dir }}
+        PROJECT_NAME: ${{ inputs.project_name }}
+        REPO_SLUG: ${{ inputs.repo_slug }}
+        ENV_SLUG: ${{ inputs.env_slug }}
+        BRANCH_SLUG: ${{ inputs.branch_slug }}
+        NGINX_CONF_ROOT: ${{ inputs.nginx_conf_root }}
+        SERVER_DOMAIN_SUFFIX: ${{ inputs.server_domain_suffix }}
+        EXPECTED_SERVER_DOMAIN: ${{ inputs.expected_server_domain }}
+        READY_TIMEOUT: ${{ inputs.ready_timeout }}
+        SERVER_MEMORY_LIMIT: ${{ inputs.server_memory_limit }}
+        SERVER_CPUS: ${{ inputs.server_cpus }}
+      run: |
+        bundle="${RUNNER_TEMP}/gcp-bundle"
+        rm -rf "${bundle}"
+        mkdir -m 700 "${bundle}" "${bundle}/lib"
+
+        install -m 600 "${ENV_FILE}" "${bundle}/.env"
+        install -m 644 "${COMPOSE_FILE}" "${bundle}/docker-compose.yml"
+        install -m 755 "${ACTION_PATH}/remote-deploy.sh" "${bundle}/remote-deploy.sh"
+        for lib in string path lock deployment nginx; do
+          install -m 644 "${LIB_DIR}/${lib}.sh" "${bundle}/lib/${lib}.sh"
+        done
+        printf '%s\n' "${NGINX_SERVER_CONFIG_TEMPLATE}" > "${bundle}/nginx.conf.tmpl"
+        ( umask 077; printf '%s' "${REGISTRY_TOKEN}" > "${bundle}/registry_token" )
+
+        # Non-secret parameters, shell-quoted so the VM can source them safely
+        {
+          printf 'DEPLOY_FILE_DIR=%q\n' "${DEPLOY_FILE_DIR}"
+          printf 'PROJECT_NAME=%q\n' "${PROJECT_NAME}"
+          printf 'REPO_SLUG=%q\n' "${REPO_SLUG}"
+          printf 'ENV_SLUG=%q\n' "${ENV_SLUG}"
+          printf 'BRANCH_SLUG=%q\n' "${BRANCH_SLUG}"
+          printf 'NGINX_CONF_ROOT=%q\n' "${NGINX_CONF_ROOT}"
+          printf 'SERVER_DOMAIN_SUFFIX=%q\n' "${SERVER_DOMAIN_SUFFIX}"
+          printf 'EXPECTED_SERVER_DOMAIN=%q\n' "${EXPECTED_SERVER_DOMAIN}"
+          printf 'READY_TIMEOUT=%q\n' "${READY_TIMEOUT}"
+        } > "${bundle}/params.sh"
+
+        # Optional resource limits of this game's server container, validated above
+        if [ -n "${SERVER_MEMORY_LIMIT}${SERVER_CPUS}" ]; then
+          {
+            echo 'services:'
+            echo '  server:'
+            if [ -n "${SERVER_MEMORY_LIMIT}" ]; then echo "    mem_limit: \"${SERVER_MEMORY_LIMIT}\""; fi
+            if [ -n "${SERVER_CPUS}" ]; then echo "    cpus: \"${SERVER_CPUS}\""; fi
+          } > "${bundle}/docker-compose.override.yml"
+        fi
+
+        echo "dir=${bundle}" >> "$GITHUB_OUTPUT"
+
+    # One ssh session through IAP: the bundle is streamed as a tarball on stdin, unpacked into a private temp
+    # dir and deployed as root (OS Login users aren't in the docker group, and nginx, /run/lock and the deploy
+    # dir need root anyway). The temp dir, holding the .env and the registry token, is removed on every exit.
+    - name: Deploy on the VM
+      id: deploy
+      shell: bash
+      env:
+        BUNDLE: ${{ steps.bundle.outputs.dir }}
+        GCP_PROJECT_ID: ${{ inputs.gcp_project_id }}
+        GCP_ZONE: ${{ inputs.gcp_zone }}
+        GCE_INSTANCE: ${{ inputs.gce_instance }}
+      run: |
+        set -o pipefail
+        log="${RUNNER_TEMP}/gcp-deploy.log"
+
+        # --ssh-key-expire-after: gcloud adds a fresh key to the service account's OS Login profile on each
+        # run; expiring it keeps the profile from filling up.
+        tar -C "${BUNDLE}" -czf - . \
+          | gcloud compute ssh "${GCE_INSTANCE}" \
+              --project "${GCP_PROJECT_ID}" \
+              --zone "${GCP_ZONE}" \
+              --tunnel-through-iap \
+              --quiet \
+              --ssh-key-expire-after=1h \
+              --command 'set -eu; d="$(mktemp -d)"; trap '"'"'sudo rm -rf -- "$d"'"'"' EXIT; tar -xzf - -C "$d"; sudo -n bash "$d/remote-deploy.sh" "$d"' \
+          | tee "${log}"
+
+        sed -n 's/^GCP_DEPLOY_OUTPUT //p' "${log}" >> "$GITHUB_OUTPUT"
+
+    - name: Summarize the deployment
+      shell: bash
+      env:
+        SERVER_DOMAIN: ${{ steps.deploy.outputs.server_domain }}
+        SERVER_PORT: ${{ steps.deploy.outputs.server_port }}
+      run: |
+        echo "Deployed to \`https://${SERVER_DOMAIN}\` (host port \`${SERVER_PORT}\` on the VM)" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Remove the local deploy bundle
+      if: always()
+      shell: bash
+      run: rm -rf "${RUNNER_TEMP}/gcp-bundle"
