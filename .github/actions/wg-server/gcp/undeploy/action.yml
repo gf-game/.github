@@ -1,8 +1,9 @@
 name: Undeploy from GCP
 description: >
-  Undeploy one env/branch pair of the server from the shared GCP Compute Engine VM over IAP ssh: stop and
-  remove its Docker Compose project, remove its nginx route and delete its deployment state. The certificate
-  and DNS records are infrastructure and stay until the game is removed from it
+  Undeploy one env/branch pair of the server from every one of the game's GCP Compute Engine VMs (found by
+  their wg-game / wg-env labels) over IAP ssh: stop and remove its Docker Compose project, remove its nginx
+  route and delete its deployment state. The VMs, certificate and DNS records are infrastructure and stay until
+  the game is removed from it
 
 inputs:
   branch:
@@ -18,13 +19,7 @@ inputs:
     description: Directory on the VM holding nginx server block configs
     required: true
   gcp_project_id:
-    description: GCP project of the VM
-    required: true
-  gcp_zone:
-    description: Zone of the VM
-    required: true
-  gce_instance:
-    description: Name of the Compute Engine VM
+    description: GCP project of the game's VMs (labelled wg-game=<repo>, wg-env=<env> by infra/wg-gcp-live)
     required: true
   workload_identity_provider:
     description: Full resource name of the Workload Identity Federation provider
@@ -71,6 +66,24 @@ runs:
     - name: Set up gcloud
       uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
 
+    - name: Find the game's VMs
+      id: vms
+      shell: bash
+      env:
+        FIND_GAME_VMS: ${{ github.action_path }}/../find-game-vms.sh
+        GCP_PROJECT_ID: ${{ inputs.gcp_project_id }}
+        REPO_SLUG: ${{ steps.vars.outputs.repo_slug }}
+        ENV_SLUG: ${{ steps.vars.outputs.env_slug }}
+      run: |
+        vms="$(bash "${FIND_GAME_VMS}" "${GCP_PROJECT_ID}" "${REPO_SLUG}" "${ENV_SLUG}")"
+        echo "The game's VMs (name, zone):"
+        echo "${vms}"
+        {
+          echo 'list<<GCP_VMS_EOF'
+          echo "${vms}"
+          echo 'GCP_VMS_EOF'
+        } >> "$GITHUB_OUTPUT"
+
     - name: Build undeploy bundle
       id: bundle
       shell: bash
@@ -103,23 +116,37 @@ runs:
 
         echo "dir=${bundle}" >> "$GITHUB_OUTPUT"
 
-    - name: Undeploy on the VM
+    # On every VM, even after a failure on one: each undeploy is idempotent, so a re-run finishes the rest.
+    - name: Undeploy on the VMs
       shell: bash
       env:
         BUNDLE: ${{ steps.bundle.outputs.dir }}
         GCP_PROJECT_ID: ${{ inputs.gcp_project_id }}
-        GCP_ZONE: ${{ inputs.gcp_zone }}
-        GCE_INSTANCE: ${{ inputs.gce_instance }}
+        VMS: ${{ steps.vms.outputs.list }}
       run: |
         set -o pipefail
-        tar -C "${BUNDLE}" -czf - . \
-          | gcloud compute ssh "${GCE_INSTANCE}" \
-              --project "${GCP_PROJECT_ID}" \
-              --zone "${GCP_ZONE}" \
-              --tunnel-through-iap \
-              --quiet \
-              --ssh-key-expire-after=1h \
-              --command 'set -eu; d="$(mktemp -d)"; trap '"'"'sudo rm -rf -- "$d"'"'"' EXIT; tar -xzf - -C "$d"; sudo -n bash "$d/remote-undeploy.sh" "$d"'
+        failed=()
+
+        # fd 3 for the list: gcloud compute ssh reads its own stdin (the tarball)
+        while read -r name zone <&3; do
+          echo "::group::Undeploy on ${name} (${zone})"
+          if ! tar -C "${BUNDLE}" -czf - . \
+            | gcloud compute ssh "${name}" \
+                --project "${GCP_PROJECT_ID}" \
+                --zone "${zone}" \
+                --tunnel-through-iap \
+                --quiet \
+                --ssh-key-expire-after=1h \
+                --command 'set -eu; d="$(mktemp -d)"; trap '"'"'sudo rm -rf -- "$d"'"'"' EXIT; tar -xzf - -C "$d"; sudo -n bash "$d/remote-undeploy.sh" "$d"'; then
+            failed+=("${name}")
+          fi
+          echo "::endgroup::"
+        done 3<<< "${VMS}"
+
+        if [ "${#failed[@]}" -gt 0 ]; then
+          echo "::error::The undeploy failed on ${failed[*]}. Re-run it: it is idempotent."
+          exit 1
+        fi
 
     - name: Remove the local undeploy bundle
       if: always()

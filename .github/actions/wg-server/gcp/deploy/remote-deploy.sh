@@ -1,20 +1,44 @@
 #!/usr/bin/env bash
-# Usage: remote-deploy.sh <bundle-dir>
-# Runs as root on the GCP VM, started by wg-server/gcp/deploy over IAP ssh. <bundle-dir> holds the files the
-# action built: .env, docker-compose.yml, an optional docker-compose.override.yml, nginx.conf.tmpl,
-# params.sh, registry_token and lib/*.sh. The caller removes <bundle-dir> on exit, success or failure.
+# Usage: remote-deploy.sh <bundle-dir> [migrate|skip-migration]
+# Runs as root on one of the game's GCP VMs, started by wg-server/gcp/deploy over IAP ssh. <bundle-dir> holds
+# the files the action built: .env, docker-compose.yml, an optional docker-compose.override.yml,
+# nginx.conf.tmpl, params.sh, registry_token and lib/*.sh. The caller removes <bundle-dir> on exit, success or
+# failure.
 #
-# Deploys one env/branch pair of one game: runs the migration, (re)starts the server, waits for it to be
-# ready, then routes its domain to it in nginx. Lines starting with 'GCP_DEPLOY_OUTPUT ' are read back by the
-# action as step outputs.
+# Deploys one env/branch pair of one game on this VM: runs the migration (unless skip-migration: the action
+# runs it on the game's first VM only), (re)starts the server, waits for it to be ready, then routes its domain
+# to it in nginx. Lines starting with 'GCP_DEPLOY_OUTPUT ' are read back by the action as step outputs.
 set -euo pipefail
 
 bundle="$1"
+migration="${2:-migrate}"
+case "${migration}" in migrate | skip-migration) ;;
+*)
+    echo "::error::The second argument must be 'migrate' or 'skip-migration', not '${migration}'"
+    exit 2
+    ;;
+esac
 
 for lib in string path lock deployment nginx; do
     source "${bundle}/lib/${lib}.sh"
 done
 source "${bundle}/params.sh"
+
+# --- 0. Wait for the VM's bootstrap ------------------------------------------------------------------------
+# A VM just added to the game (infra/wg-gcp-live, vm_count) may still be installing Docker and nginx. Its
+# startup script creates this file once they are set up, on every boot.
+BOOTSTRAP_MARKER=/run/wg-game-vm-bootstrapped
+if [ ! -e "${BOOTSTRAP_MARKER}" ]; then
+    echo "Waiting up to 600s for the VM's bootstrap (${BOOTSTRAP_MARKER})"
+    deadline=$((SECONDS + 600))
+    until [ -e "${BOOTSTRAP_MARKER}" ]; do
+        if (( SECONDS >= deadline )); then
+            echo "::error::The VM's bootstrap didn't finish within 600s. Check it on the VM: sudo journalctl -u google-startup-scripts -b"
+            exit 1
+        fi
+        sleep 5
+    done
+fi
 
 # --- 1. Validate the parameters --------------------------------------------------------------------------
 validate_slug REPO_SLUG || exit 1
@@ -87,8 +111,12 @@ fi
 # --- 5. Migrate before touching the running server -------------------------------------------------------
 # --no-deps: don't start the local db container the migration depends on in the compose file. If the
 # migration fails, set -e stops here, leaving the running server and its nginx route as they were.
-echo "Running the database migration"
-"${compose[@]}" run --rm --no-deps -T db-migrate < /dev/null
+if [ "${migration}" = migrate ]; then
+    echo "Running the database migration"
+    "${compose[@]}" run --rm --no-deps -T db-migrate < /dev/null
+else
+    echo "Skipping the database migration: it ran on the game's first VM"
+fi
 
 # --- 6. Start the server ---------------------------------------------------------------------------------
 # Recreated only if its image or config changed.
