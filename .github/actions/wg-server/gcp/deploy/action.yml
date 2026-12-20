@@ -1,9 +1,10 @@
 name: Deploy to GCP
 description: >
-  Deploy the server to a shared GCP Compute Engine VM over IAP ssh: ensure the game's role and database on its
-  PostgreSQL VM and its ACL user on its Redis VM, run the migration, start the server via Docker Compose, wait
-  for it to be ready, and route its domain to it through the VM's nginx. TLS, DNS, the load balancer and the
-  DB/Redis VMs are static infrastructure (infra/wg-gcp-live) and are not touched here
+  Deploy the server to the game's GCP Compute Engine VMs over IAP ssh: ensure the game's role and database on
+  its PostgreSQL VM and its ACL user on its Redis VM, then, one VM at a time, start the server via Docker
+  Compose, wait for it to be ready, and route its domain to it through the VM's nginx. The migration runs on
+  the first VM only. The VMs are found by their wg-game / wg-env labels. TLS, DNS, the load balancer, the VMs
+  and the DB/Redis VMs are static infrastructure (infra/wg-gcp-live) and are not touched here
 
 inputs:
   deploy_file_dir:
@@ -45,13 +46,7 @@ inputs:
       computed from the slugs equals it, so it never routes a domain nothing serves
     required: true
   gcp_project_id:
-    description: GCP project of the VM
-    required: true
-  gcp_zone:
-    description: Zone of the VM
-    required: true
-  gce_instance:
-    description: Name of the Compute Engine VM
+    description: GCP project of the game's VMs (labelled wg-game=<repo_slug>, wg-env=<env_slug> by infra/wg-gcp-live)
     required: true
   workload_identity_provider:
     description: Full resource name of the Workload Identity Federation provider
@@ -113,7 +108,7 @@ inputs:
 
 outputs:
   server_port:
-    description: Host port the server container is published on
+    description: Host port the server container is published on, on the first VM
     value: ${{ steps.deploy.outputs.server_port }}
   server_domain:
     description: Domain the server is served at
@@ -216,6 +211,25 @@ runs:
 
     - name: Set up gcloud
       uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+    # Before anything is touched: the deploy needs every one of the game's VMs.
+    - name: Find the game's VMs
+      id: vms
+      shell: bash
+      env:
+        FIND_GAME_VMS: ${{ github.action_path }}/../find-game-vms.sh
+        GCP_PROJECT_ID: ${{ inputs.gcp_project_id }}
+        REPO_SLUG: ${{ inputs.repo_slug }}
+        ENV_SLUG: ${{ inputs.env_slug }}
+      run: |
+        vms="$(bash "${FIND_GAME_VMS}" "${GCP_PROJECT_ID}" "${REPO_SLUG}" "${ENV_SLUG}")"
+        echo "The game's VMs (name, zone):"
+        echo "${vms}"
+        {
+          echo 'list<<GCP_VMS_EOF'
+          echo "${vms}"
+          echo 'GCP_VMS_EOF'
+        } >> "$GITHUB_OUTPUT"
 
     # Before the migration, which needs them: the game's role and database on its PostgreSQL VM, and its ACL user
     # on its Redis VM. The VM is the one labelled as a data VM whose internal IP is the game's DB_HOST /
@@ -339,42 +353,70 @@ runs:
 
         echo "dir=${bundle}" >> "$GITHUB_OUTPUT"
 
-    # One ssh session through IAP: the bundle is streamed as a tarball on stdin, unpacked into a private temp
-    # dir and deployed as root (OS Login users aren't in the docker group, and nginx, /run/lock and the deploy
-    # dir need root anyway). The temp dir, holding the .env and the registry token, is removed on every exit.
-    - name: Deploy on the VM
+    # One VM at a time, so the others keep serving while one restarts its server; the LB's health check takes a
+    # VM out while its server isn't ready. The migration runs on the first VM only, before its server restarts;
+    # the other VMs run the previous version until their turn, so migrations must stay compatible with it.
+    #
+    # Per VM, one ssh session through IAP: the bundle is streamed as a tarball on stdin, unpacked into a private
+    # temp dir and deployed as root (OS Login users aren't in the docker group, and nginx, /run/lock and the
+    # deploy dir need root anyway). The temp dir, holding the .env and the registry token, is removed on every
+    # exit.
+    - name: Deploy on the VMs
       id: deploy
       shell: bash
       env:
         BUNDLE: ${{ steps.bundle.outputs.dir }}
         GCP_PROJECT_ID: ${{ inputs.gcp_project_id }}
-        GCP_ZONE: ${{ inputs.gcp_zone }}
-        GCE_INSTANCE: ${{ inputs.gce_instance }}
+        VMS: ${{ steps.vms.outputs.list }}
       run: |
         set -o pipefail
-        log="${RUNNER_TEMP}/gcp-deploy.log"
+        deployed=()
+        summary="${RUNNER_TEMP}/gcp-deploy-summary.md"
+        : > "${summary}"
 
-        # --ssh-key-expire-after: gcloud adds a fresh key to the service account's OS Login profile on each
-        # run; expiring it keeps the profile from filling up.
-        tar -C "${BUNDLE}" -czf - . \
-          | gcloud compute ssh "${GCE_INSTANCE}" \
-              --project "${GCP_PROJECT_ID}" \
-              --zone "${GCP_ZONE}" \
-              --tunnel-through-iap \
-              --quiet \
-              --ssh-key-expire-after=1h \
-              --command 'set -eu; d="$(mktemp -d)"; trap '"'"'sudo rm -rf -- "$d"'"'"' EXIT; tar -xzf - -C "$d"; sudo -n bash "$d/remote-deploy.sh" "$d"' \
-          | tee "${log}"
+        # fd 3 for the list: gcloud compute ssh reads its own stdin (the tarball)
+        while read -r name zone <&3; do
+          if [ "${#deployed[@]}" -eq 0 ]; then mode=migrate; else mode=skip-migration; fi
+          log="${RUNNER_TEMP}/gcp-deploy-${name}.log"
 
-        sed -n 's/^GCP_DEPLOY_OUTPUT //p' "${log}" >> "$GITHUB_OUTPUT"
+          echo "::group::Deploy on ${name} (${zone}, ${mode})"
+          # --ssh-key-expire-after: gcloud adds a fresh key to the service account's OS Login profile on each
+          # run; expiring it keeps the profile from filling up.
+          if ! tar -C "${BUNDLE}" -czf - . \
+            | gcloud compute ssh "${name}" \
+                --project "${GCP_PROJECT_ID}" \
+                --zone "${zone}" \
+                --tunnel-through-iap \
+                --quiet \
+                --ssh-key-expire-after=1h \
+                --command 'set -eu; d="$(mktemp -d)"; trap '"'"'sudo rm -rf -- "$d"'"'"' EXIT; tar -xzf - -C "$d"; sudo -n bash "$d/remote-deploy.sh" "$d" '"${mode}" \
+            | tee "${log}"; then
+            echo "::endgroup::"
+            if [ "${#deployed[@]}" -eq 0 ]; then
+              echo "::error::The deploy failed on ${name}, the first VM. The other VMs weren't touched."
+            else
+              echo "::error::The deploy failed on ${name}. Already on the new version: ${deployed[*]}. ${name} and the VMs after it still run the previous one. Fix the cause and redeploy this tag, or redeploy the previous tag to roll back."
+            fi
+            exit 1
+          fi
+          echo "::endgroup::"
 
-    - name: Summarize the deployment
-      shell: bash
-      env:
-        SERVER_DOMAIN: ${{ steps.deploy.outputs.server_domain }}
-        SERVER_PORT: ${{ steps.deploy.outputs.server_port }}
-      run: |
-        echo "Deployed to \`https://${SERVER_DOMAIN}\` (host port \`${SERVER_PORT}\` on the VM)" >> "$GITHUB_STEP_SUMMARY"
+          server_port="$(sed -n 's/^GCP_DEPLOY_OUTPUT server_port=//p' "${log}")"
+          if [ "${#deployed[@]}" -eq 0 ]; then
+            sed -n 's/^GCP_DEPLOY_OUTPUT //p' "${log}" >> "$GITHUB_OUTPUT"
+            server_domain="$(sed -n 's/^GCP_DEPLOY_OUTPUT server_domain=//p' "${log}")"
+            {
+              echo "Deployed to \`https://${server_domain}\`:"
+              echo
+              echo "| VM | Zone | Host port |"
+              echo "|---|---|---|"
+            } >> "${summary}"
+          fi
+          echo "| \`${name}\` | ${zone} | \`${server_port}\` |" >> "${summary}"
+          deployed+=("${name}")
+        done 3<<< "${VMS}"
+
+        cat "${summary}" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Remove the local deploy bundle
       if: always()
