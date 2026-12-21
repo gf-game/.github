@@ -109,6 +109,11 @@ runs:
         printf '%s\n' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' > "$npmrc"
         NPM_CONFIG_USERCONFIG="$npmrc" npm ci
 
+    - name: Install admob extensions
+      shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
+      working-directory: ${{ inputs.client_dir }}
+      run: node ./node_modules/@gf-game/wg-lib/tools/admob/install.cjs --project .
+
     - name: Compute env variables
       id: env
       shell: bash
