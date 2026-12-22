@@ -46,7 +46,7 @@ runs:
 
         link_root="$(validate_abs_path APP_CONFIG_LINK_ROOT)"
 
-        # Links are created with the absolute app config path as their target (see ../deploy-app-config),
+        # Links are created with the absolute app config path as their target (see ../deploy-self-hosted),
         # so the raw target tells whether a link points into this repo/branch, even if it's dangling.
         for link in "${link_root}"/*; do
           [ -L "${link}" ] || continue

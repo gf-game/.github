@@ -46,7 +46,7 @@ runs:
 
         link_root="$(validate_abs_path LINK_ROOT)"
 
-        # Links are created with the absolute bundle dir as their target (see ../deploy-bundle),
+        # Links are created with the absolute bundle dir as their target (see ../deploy-self-hosted),
         # so the raw target tells whether a link points into this repo/branch, even if it's dangling.
         for link in "${link_root}"/*; do
           [ -L "${link}" ] || continue
