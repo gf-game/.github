@@ -69,8 +69,8 @@ runs:
         COCOS_VERSION: ${{ inputs.cocos_version }}
         PLATFORM: ${{ inputs.platform }}
         APP_VERSION: ${{ inputs.app_version }}
-        GCS_LIB: ${{ github.action_path }}/../bash-lib/gcs.sh
-        APP_SN_LIB: ${{ github.action_path }}/../../util/bash-libs/app-sn.sh
+        GCS_LIB: ${{ github.action_path }}/../../../../util/bash-libs/gcs.sh
+        APP_SN_LIB: ${{ github.action_path }}/../../../../util/bash-libs/app-sn.sh
       run: |
         set -euo pipefail
         source "${GCS_LIB}"
@@ -107,8 +107,8 @@ runs:
         COCOS_VERSION: ${{ inputs.cocos_version }}
         PLATFORM: ${{ inputs.platform }}
         APP_VERSION: ${{ inputs.app_version }}
-        PATH_LIB: ${{ github.action_path }}/../../util/bash-libs/path.sh
-        STRING_LIB: ${{ github.action_path }}/../../util/bash-libs/string.sh
+        PATH_LIB: ${{ github.action_path }}/../../../../util/bash-libs/path.sh
+        STRING_LIB: ${{ github.action_path }}/../../../../util/bash-libs/string.sh
       run: |
         set -euo pipefail
         source "${PATH_LIB}"
