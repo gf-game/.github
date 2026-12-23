@@ -1,0 +1,133 @@
+name: Undeploy web client bundle from Google Cloud Storage
+description: >-
+  Undeploy all the bundles of a given repository/branch uploaded into a Google Cloud Storage bucket
+  by ../deploy-gcs, i.e. the gs://<bucket>/<bundle_registry_sn>/ folders whose objects' 'repo' and
+  'branch' custom metadata match.
+  The gcloud CLI must already be installed and authenticated (e.g. by google-github-actions/auth)
+  with permission to list and delete objects in the bucket.
+  Must not run while ../deploy-gcs is deploying the same repository/branch into the bucket, e.g. by
+  putting both jobs in a shared 'concurrency' group keyed by bucket, repository and branch: a folder
+  still being uploaded has no catalog yet, so it is taken for one left behind by a failed deploy and
+  removed, leaving the catalog uploaded after it listing bundles that are gone.
+
+inputs:
+  bucket:
+    description: Name of the GCS bucket holding the bundles (without the gs:// scheme)
+    required: true
+  repository:
+    description: Repository (owner/name) the apps were built from, as given to ../deploy-gcs
+    required: true
+  branch:
+    description: Bare name of the branch the apps were built from, as given to ../deploy-gcs
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Remove bundle folders
+      shell: bash
+      env:
+        BUCKET: ${{ inputs.bucket }}
+        REPOSITORY: ${{ inputs.repository }}
+        BRANCH: ${{ inputs.branch }}
+        GCS_LIB: ${{ github.action_path }}/../../../../util/bash-libs/gcs.sh
+      run: |
+        set -euo pipefail
+        source "${GCS_LIB}"
+
+        validate_gcs_bucket BUCKET
+        for var_name in REPOSITORY BRANCH; do
+          if [ -z "${!var_name}" ]; then
+            echo "::error::${var_name} is not set" >&2
+            exit 1
+          fi
+        done
+
+        # Bundles sit in folders at the bucket root named by their bundle registry SN (a sha256 hex
+        # digest), and every object in a folder carries the SN's components as custom metadata (see
+        # ../deploy-gcs). The jq filter below prints '<folder>\t<generation>\t<description>' for the
+        # objects of this repo/branch.
+        jq_filter='
+          .[]
+          | select((.name | test("^[0-9a-f]{64}/"))
+                   and .metadata.repo == $repo
+                   and .metadata.branch == $branch)
+          | "\(.name | split("/")[0])\t\(.generation)\t\(.metadata.cocos)/\(.metadata.platform)/\(.metadata.version) in \(.metadata.env)"
+        '
+
+        # Find the deployed folders by their catalogs: there is one in each, uploaded last.
+        catalogs_json="$(list_gcs_objects "gs://${BUCKET}/*/catalog.json")"
+        catalogs_tsv="$(jq -r --arg repo "${REPOSITORY}" --arg branch "${BRANCH}" "${jq_filter}" <<< "${catalogs_json}")"
+
+        # A deploy that failed before uploading the catalog leaves a folder without one. All objects
+        # in a folder have the same metadata, so any one of them tells whose folder it is.
+        declare -A has_catalog=()
+        while IFS= read -r folder; do
+          [ -n "${folder}" ] && has_catalog["${folder}"]=1
+        done <<< "$(jq -r '.[].name | select(test("^[0-9a-f]{64}/catalog\\.json$")) | split("/")[0]' <<< "${catalogs_json}")"
+
+        folders="$(list_gcs_folders "gs://${BUCKET}/")"
+        orphans_tsv=""
+        while IFS= read -r folder; do
+          [[ "${folder}" =~ ^[0-9a-f]{64}$ ]] || continue
+          [ -z "${has_catalog["${folder}"]:-}" ] || continue
+
+          object_json="$(list_gcs_objects "gs://${BUCKET}/${folder}/**" --limit=1)"
+          orphan="$(jq -r --arg repo "${REPOSITORY}" --arg branch "${BRANCH}" "${jq_filter}" <<< "${object_json}")"
+          [ -z "${orphan}" ] || orphans_tsv+="${orphan}"$'\n'
+        done <<< "${folders}"
+
+        if [ -z "${catalogs_tsv}" ] && [ -z "${orphans_tsv}" ]; then
+          echo "No bundles of ${REPOSITORY}@${BRANCH} in gs://${BUCKET}"
+          exit 0
+        fi
+
+        failed=0
+        folders_to_remove=()
+
+        # Remove the catalogs first, so none is left listing bundles that are gone (like
+        # ../undeploy-self-hosted removes the links first).
+        while IFS=$'\t' read -r folder generation components; do
+          [ -n "${folder}" ] || continue
+          uri="gs://${BUCKET}/${folder}/catalog.json"
+          echo "Removing ${uri} (${REPOSITORY}@${BRANCH} ${components})"
+
+          # Only delete the generation listed above: if the bundles have been redeployed since, the
+          # precondition fails and the folder is kept.
+          if err="$(gcloud storage rm "${uri}" --if-generation-match="${generation}" 2>&1)"; then
+            folders_to_remove+=("${folder}")
+          elif grep -qiE '412|pre-?condition' <<< "${err}"; then
+            echo "::warning::Kept gs://${BUCKET}/${folder}/: it was redeployed since it was listed"
+          else
+            echo "${err}" >&2
+            echo "::error::Failed to remove ${uri}" >&2
+            failed=1
+          fi
+        done <<< "${catalogs_tsv}"
+
+        while IFS=$'\t' read -r folder generation components; do
+          [ -n "${folder}" ] || continue
+          echo "Found gs://${BUCKET}/${folder}/ without a catalog (${REPOSITORY}@${BRANCH} ${components})"
+          folders_to_remove+=("${folder}")
+        done <<< "${orphans_tsv}"
+
+        # Then remove the rest of the folders. '**' only deletes live object versions, like
+        # ../../app-config/undeploy-gcs does.
+        for folder in "${folders_to_remove[@]}"; do
+          uri="gs://${BUCKET}/${folder}/**"
+          echo "Removing ${uri}"
+
+          if ! err="$(gcloud storage rm "${uri}" 2>&1)"; then
+            # The catalog may have been the only object left
+            if ! grep -q 'matched no objects' <<< "${err}"; then
+              echo "${err}" >&2
+              echo "::error::Failed to remove ${uri}" >&2
+              failed=1
+              continue
+            fi
+          fi
+
+          echo "Undeployed bundles at \`gs://${BUCKET}/${folder}/\`" >> "$GITHUB_STEP_SUMMARY"
+        done
+
+        exit "${failed}"

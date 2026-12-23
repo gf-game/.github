@@ -1,0 +1,170 @@
+name: Deploy web client bundle to Google Cloud Storage
+description: >-
+  Download the built bundle artifact and upload it into a GCS bucket, under the folder named by the
+  bundle registry SN, i.e. gs://<bucket>/<bundle_registry_sn>/<bundle_name>/... and
+  gs://<bucket>/<bundle_registry_sn>/catalog.json.
+  Requires an authenticated gcloud CLI that can write objects to the bucket.
+
+inputs:
+  bucket:
+    description: Name of the GCS bucket to upload the bundles into (without the gs:// scheme)
+    required: true
+  bundle_registry_sn:
+    description: Bundle registry SN, as hashed from the app SN and env
+    required: true
+  bundle_artifact_name:
+    description: The name of bundle artifact file
+    required: true
+  repository:
+    description: Repository (owner/name) the app is built from, as hashed into the app SN
+    required: true
+  branch:
+    description: Bare name of the branch the app is built from, as hashed into the app SN
+    required: true
+  cocos_version:
+    description: Cocos Creator version used to build the app, as hashed into the app SN
+    required: true
+  platform:
+    description: Build platform of the app, as hashed into the app SN
+    required: true
+  app_version:
+    description: Application version, as hashed into the app SN
+    required: true
+  env:
+    description: Name of the environment being deployed into, as hashed into the bundle registry SN
+    required: true
+
+outputs:
+  folder_uri:
+    description: gs:// URI of the folder holding the uploaded bundles (without a trailing slash)
+    value: ${{ steps.resolve.outputs.folder_uri }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve folder and metadata
+      id: resolve
+      shell: bash
+      env:
+        BUCKET: ${{ inputs.bucket }}
+        BUNDLE_REGISTRY_SN: ${{ inputs.bundle_registry_sn }}
+        REPOSITORY: ${{ inputs.repository }}
+        BRANCH: ${{ inputs.branch }}
+        COCOS_VERSION: ${{ inputs.cocos_version }}
+        PLATFORM: ${{ inputs.platform }}
+        APP_VERSION: ${{ inputs.app_version }}
+        ENV_NAME: ${{ inputs.env }}
+        GCS_LIB: ${{ github.action_path }}/../../../../util/bash-libs/gcs.sh
+        APP_SN_LIB: ${{ github.action_path }}/../../../../util/bash-libs/app-sn.sh
+        BUNDLE_LIB: ${{ github.action_path }}/../../bash-lib/bundle.sh
+      run: |
+        set -euo pipefail
+        source "${GCS_LIB}"
+        source "${APP_SN_LIB}"
+        source "${BUNDLE_LIB}"
+
+        validate_gcs_bucket BUCKET
+        if [ -z "${ENV_NAME}" ]; then
+          echo "::error::env is not set" >&2
+          exit 1
+        fi
+
+        # The bundle registry SN must be made of the components that become the objects' metadata, so
+        # the two always agree. It is a sha256 hex digest, so once verified it is used as the folder
+        # name as-is.
+        app_sn="$(compute_app_sn "${REPOSITORY}" "${BRANCH}" "${COCOS_VERSION}" "${PLATFORM}" "${APP_VERSION}")"
+        expected_registry_sn="$(compute_bundle_registry_sn "${app_sn}" "${ENV_NAME}")"
+        if [ "${BUNDLE_REGISTRY_SN}" != "${expected_registry_sn}" ]; then
+          echo "::error::bundle_registry_sn '${BUNDLE_REGISTRY_SN}' does not match the SN" \
+            "'${expected_registry_sn}' computed from repository, branch, cocos_version, platform," \
+            "app_version and env" >&2
+          exit 1
+        fi
+
+        echo "folder_uri=gs://${BUCKET}/${BUNDLE_REGISTRY_SN}" >> "$GITHUB_OUTPUT"
+
+        # Assemble the custom metadata holding the components of the bundle registry SN. Branch names
+        # may contain ',' (gcloud's default separator), so the pairs are separated by a newline instead,
+        # using gcloud's '^DELIM^' syntax (see 'gcloud topic escaping'); no value may contain one.
+        custom_metadata=$'^\n^'
+        for pair in \
+          "repo=${REPOSITORY}" \
+          "branch=${BRANCH}" \
+          "cocos=${COCOS_VERSION}" \
+          "platform=${PLATFORM}" \
+          "version=${APP_VERSION}" \
+          "env=${ENV_NAME}"; do
+          if [[ "${pair}" == *$'\n'* ]]; then
+            echo "::error::metadata '${pair%%=*}' contains a newline" >&2
+            exit 1
+          fi
+          custom_metadata+="${pair}"$'\n'
+        done
+        custom_metadata="${custom_metadata%$'\n'}"
+
+        # The metadata spans several lines, so it is output with a heredoc-style delimiter. Every line
+        # of it is '^' or starts with '<key>=', so none can be mistaken for the delimiter.
+        {
+          echo "custom_metadata<<CUSTOM_METADATA_EOF"
+          printf '%s\n' "${custom_metadata}"
+          echo "CUSTOM_METADATA_EOF"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Download bundle artifact
+      id: download
+      uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.bundle_artifact_name }}
+        path: ${{ runner.temp }}/bundle-download
+
+    - name: Upload bundles
+      shell: bash
+      env:
+        FOLDER_URI: ${{ steps.resolve.outputs.folder_uri }}
+        CUSTOM_METADATA: ${{ steps.resolve.outputs.custom_metadata }}
+        SRC_DIR: ${{ steps.download.outputs.download-path }}
+      run: |
+        set -euo pipefail
+
+        # Like ../deploy-self-hosted, only the bundle directories are synced here ('^[^/]*$' excludes
+        # the top-level files, i.e. the catalog, which is uploaded last), and objects that are no
+        # longer in the artifact are kept, so clients still on the previous catalog can load them.
+        # Objects that are already there and unchanged are skipped; their metadata is the same anyway,
+        # since it is made of the components of the SN naming the folder.
+        gcloud storage rsync "${SRC_DIR}" "${FOLDER_URI}" \
+          --recursive \
+          --exclude='^[^/]*$' \
+          --custom-metadata="${CUSTOM_METADATA}"
+
+    # The catalog goes last: it lists the bundles, so they must all be there by the time it's live
+    - name: Stamp and upload bundle catalog
+      shell: bash
+      env:
+        FOLDER_URI: ${{ steps.resolve.outputs.folder_uri }}
+        CUSTOM_METADATA: ${{ steps.resolve.outputs.custom_metadata }}
+        SRC_DIR: ${{ steps.download.outputs.download-path }}
+        BUNDLE_REGISTRY_SN: ${{ inputs.bundle_registry_sn }}
+      run: |
+        set -euo pipefail
+
+        src_catalog="${SRC_DIR}/catalog.json"
+        if [ ! -f "${src_catalog}" ]; then
+          echo "::error::The bundle artifact holds no catalog.json" >&2
+          exit 1
+        fi
+
+        tmp_catalog="$(mktemp "${RUNNER_TEMP:-/tmp}/catalog.XXXXXX.json")"
+        trap 'rm -f "${tmp_catalog}"' EXIT
+        jq --arg registry_sn "${BUNDLE_REGISTRY_SN}" '.registry_sn = $registry_sn' \
+          "${src_catalog}" > "${tmp_catalog}"
+
+        catalog_uri="${FOLDER_URI}/catalog.json"
+
+        # GCS object writes are atomic, so readers never see a partially written catalog.
+        # --custom-metadata replaces all custom metadata, so none is left over from a previous upload.
+        gcloud storage cp "${tmp_catalog}" "${catalog_uri}" \
+          --content-type="application/json" \
+          --cache-control="no-cache" \
+          --custom-metadata="${CUSTOM_METADATA}"
+
+        echo "Deployed bundles to \`${FOLDER_URI}/\`" >> "$GITHUB_STEP_SUMMARY"
