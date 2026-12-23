@@ -21,17 +21,18 @@ validate_gcs_bucket() {
     fi
 }
 
-# Usage: json=$(list_gcs_objects "gs://<bucket>/<wildcard>")
+# Usage: json=$(list_gcs_objects "gs://<bucket>/<wildcard>" [<gcloud flag>...])
 # Prints the matching objects as a JSON array of GCS API object resources (with name, generation (a string),
 # metadata (the custom metadata as an object), ...), or '[]' when nothing matches.
-# '*' matches within one folder level, '**' across levels. Fails if gcloud fails for any other reason.
+# '*' matches within one folder level, '**' across levels. Any further arguments are passed on to
+# 'gcloud storage objects list' (e.g. --limit=1). Fails if gcloud fails for any other reason.
 list_gcs_objects() {
     local url="$1"
 
     local err_file out
     err_file="$(mktemp)" || return 1
 
-    if out="$(gcloud storage objects list "${url}" --raw --format=json 2> "${err_file}")"; then
+    if out="$(gcloud storage objects list "${url}" --raw --format=json "${@:2}" 2> "${err_file}")"; then
         rm -f "${err_file}"
         printf '%s' "${out:-[]}"
         return 0
@@ -47,4 +48,35 @@ list_gcs_objects() {
     cat "${err_file}" >&2
     rm -f "${err_file}"
     return 1
+}
+
+# Usage: folders=$(list_gcs_folders "gs://<bucket>/[<folder>/]")
+# Prints the names of the folders right under the given url (the '/'-delimited prefixes of the
+# objects below it), one per line and without the trailing '/', or nothing when there are none.
+# Fails if gcloud fails for any other reason.
+list_gcs_folders() {
+    local url="$1"
+    [[ "${url}" == */ ]] || url+="/"
+
+    local err_file out
+    err_file="$(mktemp)" || return 1
+
+    if ! out="$(gcloud storage ls "${url}" 2> "${err_file}")"; then
+        # gcloud fails, rather than printing nothing, when there is nothing under the url
+        if ! grep -q 'matched no objects' "${err_file}"; then
+            cat "${err_file}" >&2
+            rm -f "${err_file}"
+            return 1
+        fi
+        out=""
+    fi
+    rm -f "${err_file}"
+
+    # Folders are listed as '<url><name>/', objects right under the url without the trailing '/'
+    local line
+    while IFS= read -r line; do
+        [[ "${line}" == "${url}"?*/ ]] || continue
+        line="${line#"${url}"}"
+        printf '%s\n' "${line%/}"
+    done <<< "${out}"
 }
