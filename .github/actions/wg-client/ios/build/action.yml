@@ -563,9 +563,28 @@ runs:
         # Extract application settings
         # --------------------------------------------------
 
-        BUNDLE_IDENTIFIER="$(
-          jq -er '.buildSettings.PRODUCT_BUNDLE_IDENTIFIER' <<< "$APP_SETTINGS"
+        INFO_PLIST="$(
+          jq -er '.buildSettings.PRODUCT_SETTINGS_PATH' <<< "$APP_SETTINGS"
         )"
+
+        if [[ ! -f "$INFO_PLIST" ]]; then
+          echo "::error::App Info.plist not found: $INFO_PLIST"
+          exit 1
+        fi
+
+        if ! BUNDLE_IDENTIFIER="$(
+          /usr/libexec/PlistBuddy \
+            -c 'Print :CFBundleIdentifier' \
+            "$INFO_PLIST" 2>/dev/null
+        )"; then
+          echo "::error::Unable to read CFBundleIdentifier from: $INFO_PLIST"
+          exit 1
+        fi
+
+        if [[ -z "$BUNDLE_IDENTIFIER" ]]; then
+          echo "::error::CFBundleIdentifier is empty in: $INFO_PLIST"
+          exit 1
+        fi
 
         DEVELOPMENT_TEAM="$(
           jq -er '.buildSettings.DEVELOPMENT_TEAM' <<< "$APP_SETTINGS"
