@@ -190,7 +190,7 @@ runs:
 
     - name: Resolve AppInfo
       id: app_info
-      uses: gf-game/.github/.github/actions/wg-client/resolve-app-info@c8a8506fa92e14d4bba0131433473426575ada9a
+      uses: gf-game/.github/.github/actions/wg-client/data/app-info/resolve@6f41a3818e5e5b311d49b4dec28ddc7a7d5fc76d
       with:
         app-sn: ${{ steps.app_sn.outputs.value }}
         app-version: ${{ inputs.app_version }}
@@ -516,7 +516,7 @@ runs:
 
     - name: Upload remote bundle artifact
       id: upload_bundle
-      uses: gf-game/.github/.github/actions/wg-client/upload-remote-bundle-artifact@2c12deffe1a0c06692c0563cdc5eb59621a69cdf
+      uses: gf-game/.github/.github/actions/wg-client/data/bundle/upload-gha-artifact@6f41a3818e5e5b311d49b4dec28ddc7a7d5fc76d
       with:
         artifact_name: ${{ steps.env.outputs.bundle_artifact_name }}
         remote_bundle_dir: ${{ steps.env.outputs.remote_bundle_dir }}
