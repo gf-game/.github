@@ -73,7 +73,7 @@ jobs:
     runs-on: [self-hosted, "${{inputs.host_label}}", Linux, docker]
     steps:
       - name: Undeploy bundles
-        uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/undeploy-bundle@e7dff4b9b9f6adf26dfba15cc636182b3f296906
+        uses: gf-game/.github/.github/actions/wg-client/data/bundle/undeploy-self-hosted@6f41a3818e5e5b311d49b4dec28ddc7a7d5fc76d
         with:
           bundle_root: ${{ needs.resolve-metadata.outputs.bundle_root }}
           bundle_link_root: ${{ needs.resolve-metadata.outputs.bundle_link_root }}
