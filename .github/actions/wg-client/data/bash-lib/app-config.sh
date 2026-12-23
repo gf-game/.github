@@ -4,6 +4,79 @@ source "${_app_config_lib_dir}/../../../util/bash-libs/string.sh"
 source "${_app_config_lib_dir}/../../../util/bash-libs/path.sh"
 unset _app_config_lib_dir
 
+# Usage: content=$(make_app_config_content "${app_config}" "${portal_url}" \
+#            "${game_server_url_template}" "${branch_name}" "${env_name}" \
+#            "${bundle_cdn_url_template}" "${bundle_registry_sn}" "${include_bundle_cdn_url}")
+# Prints app_config (which must be a single JSON object) merged with the deployment urls:
+# - portal_url: portal_url as given
+# - game_server_url: game_server_url_template with '<branch-slug>' and '<env-name>' replaced
+#   by the slugs of branch_name and env_name; each is only slugified when the template holds its placeholder
+# - bundle_cdn_url: bundle_cdn_url_template with '<bundle-registry-sn>' replaced by bundle_registry_sn;
+#   only added (and validated) when include_bundle_cdn_url is 'true'; bundle_registry_sn is only
+#   needed (and then must be non-empty) when the template holds the placeholder
+# include_bundle_cdn_url must be 'true' or 'false'.
+# Fails if app_config isn't a single JSON object, include_bundle_cdn_url isn't 'true' or 'false',
+# a needed branch_name or env_name produces an empty slug, a needed bundle_registry_sn is empty,
+# or any of the included urls isn't a valid http(s) url.
+make_app_config_content() {
+    local app_config="$1"
+    validate_json_object app_config || return 1
+
+    # Validate the portal url
+    local portal_url="$2"
+    portal_url="$(validate_http_url portal_url)" || return 1
+
+    # Assemble and validate the game-server url, slugifying the branch and env only for the
+    # placeholders the template actually holds
+    local game_server_url="$3"
+    local branch_name="$4"
+    local env_name="$5"
+    if [[ "${game_server_url}" == *'<branch-slug>'* ]]; then
+        local branch_slug
+        branch_slug="$(slugify branch_name)" || return 1
+        game_server_url="${game_server_url//<branch-slug>/${branch_slug}}"
+    fi
+    if [[ "${game_server_url}" == *'<env-name>'* ]]; then
+        local env_slug
+        env_slug="$(slugify env_name)" || return 1
+        game_server_url="${game_server_url//<env-name>/${env_slug}}"
+    fi
+    game_server_url="$(validate_http_url game_server_url)" || return 1
+
+    # Assemble and validate the bundle-cdn url only when it's to be included
+    local bundle_cdn_url_template="$6"
+    local bundle_registry_sn="$7"
+    local include_bundle_cdn_url="$8"
+    if [[ "${include_bundle_cdn_url}" != "true" && "${include_bundle_cdn_url}" != "false" ]]; then
+        echo "::error::make_app_config_content: include_bundle_cdn_url must be 'true' or 'false' (got '${include_bundle_cdn_url}')" >&2
+        return 1
+    fi
+
+    local bundle_cdn_url=""
+    if [[ "${include_bundle_cdn_url}" == "true" ]]; then
+        bundle_cdn_url="${bundle_cdn_url_template}"
+        if [[ "${bundle_cdn_url}" == *'<bundle-registry-sn>'* ]]; then
+            if [[ -z "${bundle_registry_sn}" ]]; then
+                echo "::error::make_app_config_content: bundle_registry_sn is required when the bundle cdn url holds '<bundle-registry-sn>'" >&2
+                return 1
+            fi
+            bundle_cdn_url="${bundle_cdn_url//<bundle-registry-sn>/${bundle_registry_sn}}"
+        fi
+        bundle_cdn_url="$(validate_http_url bundle_cdn_url)" || return 1
+    fi
+
+    # Merge the urls into the app config
+    printf '%s' "${app_config}" \
+      | jq \
+          --arg portal_url "${portal_url}" \
+          --arg game_server_url "${game_server_url}" \
+          --arg bundle_cdn_url "${bundle_cdn_url}" \
+          --argjson include_bundle_cdn_url "${include_bundle_cdn_url}" \
+          '. + {portal_url: $portal_url, game_server_url: $game_server_url}
+             + (if $include_bundle_cdn_url then {bundle_cdn_url: $bundle_cdn_url} else {} end)' \
+      || return 1
+}
+
 # Usage: dir=$(make_app_config_dir "${app_config_root}" "${repo_slug}" "${branch_slug}" "${cocos_version}" "${platform}" "${app_version}")
 # Creates the directory <app_config_root>/<repo_slug>/<branch_slug>/<cocos_version_slug>/<platform_slug>/<app_version_slug>
 # if it's not there, and prints its path (without a trailing slash). cocos_version, platform and
