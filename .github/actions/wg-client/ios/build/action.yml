@@ -269,13 +269,13 @@ runs:
       run: |
         set -euo pipefail
 
-        case "${BUILD_ENV,,}" in
-          dev)
+        case "$BUILD_ENV" in
+          *-dev)
             PROFILE_FILE="boss_adhoc.mobileprovision"
             PROFILE_KIND="adhoc"
             EXPORT_METHOD="ad-hoc"
             ;;
-          staging|live)
+          *-staging|*-live)
             PROFILE_FILE="boss_release.mobileprovision"
             PROFILE_KIND="app-store"
             EXPORT_METHOD="app-store-connect"
