@@ -23,6 +23,9 @@ inputs:
   repo_slug:
     description: URL-safe slug of the source repository
     required: true
+  branch_name:
+    description: Name of the source branch
+    required: true
   branch_slug:
     description: URL-safe slug of the source branch
     required: true
@@ -125,7 +128,7 @@ runs:
         env_slug: ${{ inputs.env_slug }}
 
     - name: Deploy app config
-      uses: gf-game/.github/.github/actions/wg-client/data/app-config/deploy-self-hosted@6f41a3818e5e5b311d49b4dec28ddc7a7d5fc76d
+      uses: gf-game/.github/.github/actions/wg-client/data/app-config/deploy-self-hosted@1c1c627cc0b33fce8a57375bbddc28c34e5fa903
       with:
         app_config: ${{ inputs.app_config }}
         app_config_link_root: ${{ inputs.app_config_link_root }}
@@ -134,11 +137,11 @@ runs:
         portal_url: ${{ inputs.portal_url }}
         game_server_url: ${{ inputs.game_server_url }}
         bundle_cdn_url: ${{ inputs.bundle_cdn_url }}
-        bundle_artifact_name: ${{ inputs.bundle_artifact_name }}
+        include_bundle_cdn_url: ${{ inputs.bundle_artifact_name != '' }}
         bundle_registry_sn: ${{ inputs.bundle_registry_sn }}
         repo_slug: ${{ inputs.repo_slug }}
-        branch_slug: ${{ inputs.branch_slug }}
-        env_slug: ${{ inputs.env_slug }}
+        branch: ${{ inputs.branch_name }}
+        env: ${{ inputs.env_name }}
         cocos_version: ${{ inputs.cocos_version }}
         platform: ${{ inputs.platform }}
         app_version: ${{ inputs.app_version }}
