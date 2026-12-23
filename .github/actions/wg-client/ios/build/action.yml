@@ -417,10 +417,17 @@ runs:
           exit 1
         fi
 
+        # --------------------------------------------------
+        # Discover Xcode project
+        # --------------------------------------------------
+
         PROJECTS=()
+
         while IFS= read -r PROJECT; do
           PROJECTS+=("$PROJECT")
-        done < <(find "$PROJ_DIR" -maxdepth 1 -type d -name "*.xcodeproj" -print)
+        done < <(
+          find "$PROJ_DIR" -maxdepth 1 -type d -name "*.xcodeproj" -print
+        )
 
         if [[ ${#PROJECTS[@]} -ne 1 ]]; then
           echo "::error::Expected exactly one .xcodeproj, found ${#PROJECTS[@]}."
@@ -432,6 +439,10 @@ runs:
         PROJECT_NAME="$(basename "$XCODE_PROJECT" .xcodeproj)"
 
         echo "Xcode project: $XCODE_PROJECT"
+
+        # --------------------------------------------------
+        # Discover scheme
+        # --------------------------------------------------
 
         XCODE_INFO="$(xcodebuild -list -json -project "$XCODE_PROJECT")"
 
@@ -462,23 +473,80 @@ runs:
 
         echo "Selected scheme: $SCHEME"
 
-        BUILD_SETTINGS="$(
+        # --------------------------------------------------
+        # Resolve build settings
+        # --------------------------------------------------
+
+        XCODE_LOG="$(mktemp)"
+
+        if BUILD_SETTINGS="$(
           xcodebuild \
             -project "$XCODE_PROJECT" \
             -scheme "$SCHEME" \
             -configuration Release \
             -destination 'generic/platform=iOS' \
             -showBuildSettings \
-            -json
-        )"
+            -json \
+            2>"$XCODE_LOG"
+        )"; then
+          echo "xcodebuild showBuildSettings completed."
+        else
+          XCODE_STATUS=$?
+
+          echo "::error::xcodebuild -showBuildSettings failed (exit code: $XCODE_STATUS)."
+          echo "----- xcodebuild stderr -----"
+          cat "$XCODE_LOG"
+          echo "----- end stderr -----"
+
+          rm -f "$XCODE_LOG"
+          exit "$XCODE_STATUS"
+        fi
+
+        if [[ -s "$XCODE_LOG" ]]; then
+          echo "----- xcodebuild warnings / diagnostics -----"
+          cat "$XCODE_LOG"
+          echo "----- end diagnostics -----"
+        fi
+
+        rm -f "$XCODE_LOG"
 
         if ! jq -e 'type == "array"' <<< "$BUILD_SETTINGS" >/dev/null; then
           echo "::error::xcodebuild did not return valid JSON build settings."
+          echo "----- xcodebuild stdout -----"
           echo "$BUILD_SETTINGS"
+          echo "----- end stdout -----"
           exit 1
         fi
 
-        # Select the single application target. Do not assume the project or target name.
+        # --------------------------------------------------
+        # Discover application target
+        # --------------------------------------------------
+
+        APP_TARGET_COUNT="$(
+          jq '[
+            .[]
+            | select(
+                .buildSettings.PRODUCT_TYPE
+                == "com.apple.product-type.application"
+              )
+          ] | length' <<< "$BUILD_SETTINGS"
+        )"
+
+        if [[ "$APP_TARGET_COUNT" -ne 1 ]]; then
+          echo "::error::Expected exactly one application target, found $APP_TARGET_COUNT."
+
+          jq -r '
+            .[]
+            | select(
+                .buildSettings.PRODUCT_TYPE
+                == "com.apple.product-type.application"
+              )
+            | "Target: \(.target), Bundle ID: \(.buildSettings.PRODUCT_BUNDLE_IDENTIFIER // "N/A")"
+          ' <<< "$BUILD_SETTINGS"
+
+          exit 1
+        fi
+
         APP_SETTINGS="$(
           jq -ce '
             [
@@ -487,16 +555,22 @@ runs:
                   .buildSettings.PRODUCT_TYPE
                   == "com.apple.product-type.application"
                 )
-            ]
-            | if length == 1
-              then .[0]
-              else error("Expected exactly one application target")
-              end
+            ][0]
           ' <<< "$BUILD_SETTINGS"
         )"
 
-        BUNDLE_IDENTIFIER="$(jq -er '.buildSettings.PRODUCT_BUNDLE_IDENTIFIER' <<< "$APP_SETTINGS")"
-        DEVELOPMENT_TEAM="$(jq -er '.buildSettings.DEVELOPMENT_TEAM' <<< "$APP_SETTINGS")"
+        # --------------------------------------------------
+        # Extract application settings
+        # --------------------------------------------------
+
+        BUNDLE_IDENTIFIER="$(
+          jq -er '.buildSettings.PRODUCT_BUNDLE_IDENTIFIER' <<< "$APP_SETTINGS"
+        )"
+
+        DEVELOPMENT_TEAM="$(
+          jq -er '.buildSettings.DEVELOPMENT_TEAM' <<< "$APP_SETTINGS"
+        )"
+
         APP_TARGET="$(jq -er '.target' <<< "$APP_SETTINGS")"
 
         if [[ -z "$BUNDLE_IDENTIFIER" ]]; then
@@ -513,11 +587,18 @@ runs:
         echo "Bundle identifier: $BUNDLE_IDENTIFIER"
         echo "Development team: $DEVELOPMENT_TEAM"
 
-        echo "project=$XCODE_PROJECT" >> "$GITHUB_OUTPUT"
-        echo "scheme=$SCHEME" >> "$GITHUB_OUTPUT"
-        echo "app_target=$APP_TARGET" >> "$GITHUB_OUTPUT"
-        echo "bundle_identifier=$BUNDLE_IDENTIFIER" >> "$GITHUB_OUTPUT"
-        echo "development_team=$DEVELOPMENT_TEAM" >> "$GITHUB_OUTPUT"
+        # --------------------------------------------------
+        # Export outputs
+        # --------------------------------------------------
+
+        {
+          echo "project=$XCODE_PROJECT"
+          echo "scheme=$SCHEME"
+          echo "app_target=$APP_TARGET"
+          echo "bundle_identifier=$BUNDLE_IDENTIFIER"
+          echo "development_team=$DEVELOPMENT_TEAM"
+        } >> "$GITHUB_OUTPUT"
+
 
     # --------------------------------------------------
     # Unlock existing login keychain
