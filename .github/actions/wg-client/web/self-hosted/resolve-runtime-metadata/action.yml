@@ -164,12 +164,14 @@ runs:
         SEMVER_LIB: ${{ github.action_path }}/../../../../util/bash-libs/semver.sh
         PLATFORM_LIB: ${{ github.action_path }}/../../bash-lib/platform.sh
         DOCKER_COMPOSE_LIB: ${{ github.action_path }}/../../bash-lib/docker-compose.sh
+        BUNDLE_LIB: ${{ github.action_path }}/../../../data/bash-lib/bundle.sh
       run: |
         source "$PATH_LIB"
         source "$STRING_LIB"
         source "$SEMVER_LIB"
         source "$PLATFORM_LIB"
         source "$DOCKER_COMPOSE_LIB"
+        source "$BUNDLE_LIB"
 
         # Slugify the repo name
         SRC_REPO="${SRC_REPO##*/}"
@@ -183,7 +185,7 @@ runs:
         # Compute the SN of the bundle registry
         APP_SN=$(trim_non_empty APP_SN)
         ENV_NAME=$(trim_non_empty ENV_NAME)
-        bundle_registry_sn="$(printf '%s' "${APP_SN}|${ENV_NAME}" | sha256sum | cut -d ' ' -f1)"
+        bundle_registry_sn=$(compute_bundle_registry_sn "${APP_SN}" "${ENV_NAME}")
         echo "app_sn=${APP_SN}" >> "$GITHUB_OUTPUT"
         echo "bundle_registry_sn=${bundle_registry_sn}" >> "$GITHUB_OUTPUT"
 
