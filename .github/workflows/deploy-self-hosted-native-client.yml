@@ -98,7 +98,7 @@ jobs:
           env_slug: ${{ steps.metadata.outputs.env_slug }}
 
       - name: Deploy app config
-        uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/deploy-app-config@75de4ea9b45cf370a741e4bda1112e67fc4cff5e
+        uses: gf-game/.github/.github/actions/wg-client/data/app-config/deploy-self-hosted@6f41a3818e5e5b311d49b4dec28ddc7a7d5fc76d
         with:
           app_config: ${{ steps.metadata.outputs.app_config }}
           app_config_link_root: ${{ steps.metadata.outputs.app_config_link_root }}

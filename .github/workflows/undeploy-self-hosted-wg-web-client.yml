@@ -81,7 +81,7 @@ jobs:
           branch_slug: ${{ needs.resolve-metadata.outputs.branch_slug }}
 
       - name: Undeploy app configs
-        uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/undeploy-app-config@01edd4e87159803029a98fa5eb5f787e6bfc5bca
+        uses: gf-game/.github/.github/actions/wg-client/data/app-config/undeploy-self-hosted@6f41a3818e5e5b311d49b4dec28ddc7a7d5fc76d
         with:
           app_config_root: ${{ needs.resolve-metadata.outputs.app_config_root }}
           app_config_link_root: ${{ needs.resolve-metadata.outputs.app_config_link_root }}
