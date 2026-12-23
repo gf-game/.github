@@ -19,9 +19,9 @@ validate_platform() {
     fi
 
     case "${platform}" in
-        web-mobile|web-desktop|google-play|android) ;;
+        web-mobile|web-desktop|google-play|android|ios) ;;
         *)
-            echo "::error::${var_name}='${platform}' is not a valid web platform (expected 'web-mobile' or 'web-desktop')" >&2
+            echo "::error::${var_name}='${platform}' is not a supported platform" >&2
             return 1
             ;;
     esac
