@@ -435,6 +435,12 @@ runs:
 
         XCODE_INFO="$(xcodebuild -list -json -project "$XCODE_PROJECT")"
 
+        if ! jq -e '.project.schemes | type == "array"' <<< "$XCODE_INFO" >/dev/null; then
+          echo "::error::Unable to retrieve Xcode schemes."
+          echo "$XCODE_INFO"
+          exit 1
+        fi
+
         SCHEMES="$(jq -c '.project.schemes // []' <<< "$XCODE_INFO")"
         SCHEME_COUNT="$(jq 'length' <<< "$SCHEMES")"
 
@@ -461,17 +467,26 @@ runs:
             -project "$XCODE_PROJECT" \
             -scheme "$SCHEME" \
             -configuration Release \
-            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             -showBuildSettings \
             -json
         )"
+
+        if ! jq -e 'type == "array"' <<< "$BUILD_SETTINGS" >/dev/null; then
+          echo "::error::xcodebuild did not return valid JSON build settings."
+          echo "$BUILD_SETTINGS"
+          exit 1
+        fi
 
         # Select the single application target. Do not assume the project or target name.
         APP_SETTINGS="$(
           jq -ce '
             [
               .[]
-              | select(.buildSettings.PRODUCT_TYPE == "com.apple.product-type.application")
+              | select(
+                  .buildSettings.PRODUCT_TYPE
+                  == "com.apple.product-type.application"
+                )
             ]
             | if length == 1
               then .[0]
@@ -484,8 +499,13 @@ runs:
         DEVELOPMENT_TEAM="$(jq -er '.buildSettings.DEVELOPMENT_TEAM' <<< "$APP_SETTINGS")"
         APP_TARGET="$(jq -er '.target' <<< "$APP_SETTINGS")"
 
-        if [[ -z "$BUNDLE_IDENTIFIER" || -z "$DEVELOPMENT_TEAM" ]]; then
-          echo "::error::Missing PRODUCT_BUNDLE_IDENTIFIER or DEVELOPMENT_TEAM in Xcode build settings."
+        if [[ -z "$BUNDLE_IDENTIFIER" ]]; then
+          echo "::error::PRODUCT_BUNDLE_IDENTIFIER is empty."
+          exit 1
+        fi
+
+        if [[ -z "$DEVELOPMENT_TEAM" ]]; then
+          echo "::error::DEVELOPMENT_TEAM is empty."
           exit 1
         fi
 
