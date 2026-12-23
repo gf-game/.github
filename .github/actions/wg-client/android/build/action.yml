@@ -190,7 +190,7 @@ runs:
 
     - name: Resolve AppInfo
       id: app_info
-      uses: gf-game/.github/.github/actions/wg-client/resolve-app-info@c8a8506fa92e14d4bba0131433473426575ada9a
+      uses: gf-game/.github/.github/actions/wg-client/data/app-info/resolve@6f41a3818e5e5b311d49b4dec28ddc7a7d5fc76d
       with:
         app-sn: ${{ steps.app_sn.outputs.value }}
         app-version: ${{ inputs.app_version }}
