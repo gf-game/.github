@@ -157,7 +157,7 @@ runs:
         IMAGE_TAG="$PLATFORM-$BUILD_ENV_SLUG-$SHORT_SHA"
 
         COCOS_VERSION="$(jq -er '.creator.version' package.json)"
-        validate_semver cocos_version
+        validate_semver COCOS_VERSION
 
         BUILD_PATH="$PROJECT_PATH/build"
         BUILD_CONFIG_PATH="$PROJECT_PATH/build-config.json"
