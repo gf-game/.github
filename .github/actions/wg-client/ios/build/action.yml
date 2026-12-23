@@ -780,7 +780,35 @@ runs:
 
         mkdir -p "$OUTPUT_DIR"
 
+        # --------------------------------------------------
+        # Validate export settings
+        # --------------------------------------------------
+
+        for VAR_NAME in \
+          XCODE_PROJECT \
+          XCODE_SCHEME \
+          BUNDLE_IDENTIFIER \
+          PROFILE_NAME \
+          EXPORT_METHOD \
+          APPLE_TEAM_ID \
+          APP_VERSION \
+          VERSION_CODE \
+          IMAGE_TAG \
+          OUTPUT_DIR \
+          BUILD_LOG_PATH
+        do
+          if [[ -z "${!VAR_NAME:-}" ]]; then
+            echo "::error::$VAR_NAME is empty."
+            exit 1
+          fi
+        done
+
+        # --------------------------------------------------
+        # Archive
+        # --------------------------------------------------
+
         echo "Archiving Xcode project..."
+
         xcodebuild archive \
           -project "$XCODE_PROJECT" \
           -scheme "$XCODE_SCHEME" \
@@ -794,28 +822,74 @@ runs:
           CURRENT_PROJECT_VERSION="$VERSION_CODE" \
           2>&1 | tee -a "$BUILD_LOG_PATH"
 
-        # Create ExportOptions.plist.
-        touch "$EXPORT_OPTIONS"
+        if [[ ! -d "$ARCHIVE_PATH" ]]; then
+          echo "::error::Xcode archive was not generated: $ARCHIVE_PATH"
+          exit 1
+        fi
 
-        /usr/libexec/PlistBuddy -c "Add :method string $EXPORT_METHOD" "$EXPORT_OPTIONS"
-        /usr/libexec/PlistBuddy -c "Add :destination string export" "$EXPORT_OPTIONS"
-        /usr/libexec/PlistBuddy -c "Add :signingStyle string manual" "$EXPORT_OPTIONS"
-        /usr/libexec/PlistBuddy -c "Add :teamID string $APPLE_TEAM_ID" "$EXPORT_OPTIONS"
-        /usr/libexec/PlistBuddy -c "Add :signingCertificate string Apple Distribution" "$EXPORT_OPTIONS"
-        /usr/libexec/PlistBuddy -c "Add :stripSwiftSymbols bool true" "$EXPORT_OPTIONS"
-        /usr/libexec/PlistBuddy -c "Add :provisioningProfiles dict" "$EXPORT_OPTIONS"
-        /usr/libexec/PlistBuddy \
-          -c "Add :provisioningProfiles:$BUNDLE_IDENTIFIER string $PROFILE_NAME" \
-          "$EXPORT_OPTIONS"
+        # --------------------------------------------------
+        # Create ExportOptions.plist
+        # --------------------------------------------------
+
+        echo "Creating ExportOptions.plist..."
+
+        cat > "$EXPORT_OPTIONS" <<EOF
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>method</key>
+            <string>$EXPORT_METHOD</string>
+            <key>destination</key>
+            <string>export</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>teamID</key>
+            <string>$APPLE_TEAM_ID</string>
+            <key>signingCertificate</key>
+            <string>Apple Distribution</string>
+            <key>stripSwiftSymbols</key>
+            <true/>
+            <key>provisioningProfiles</key>
+            <dict>
+                <key>$BUNDLE_IDENTIFIER</key>
+                <string>$PROFILE_NAME</string>
+            </dict>
+        </dict>
+        </plist>
+        EOF
+
+        if [[ ! -s "$EXPORT_OPTIONS" ]]; then
+          echo "::error::ExportOptions.plist is empty."
+          exit 1
+        fi
+
+        if ! plutil -lint "$EXPORT_OPTIONS"; then
+          echo "::error::ExportOptions.plist is invalid."
+          exit 1
+        fi
+
+        echo "ExportOptions.plist:"
+        plutil -p "$EXPORT_OPTIONS"
+
+        # --------------------------------------------------
+        # Export IPA
+        # --------------------------------------------------
 
         echo "Exporting IPA..."
+
         xcodebuild -exportArchive \
           -archivePath "$ARCHIVE_PATH" \
           -exportPath "$EXPORT_DIR" \
           -exportOptionsPlist "$EXPORT_OPTIONS" \
           2>&1 | tee -a "$BUILD_LOG_PATH"
 
+        # --------------------------------------------------
+        # Verify exported IPA
+        # --------------------------------------------------
+
         IPA_FILES=()
+
         while IFS= read -r IPA_FILE; do
           IPA_FILES+=("$IPA_FILE")
         done < <(find "$EXPORT_DIR" -maxdepth 1 -type f -name "*.ipa" -print)
@@ -827,6 +901,7 @@ runs:
         fi
 
         IPA_PATH="$OUTPUT_DIR/$IMAGE_TAG.ipa"
+
         cp "${IPA_FILES[0]}" "$IPA_PATH"
 
         if [[ ! -s "$IPA_PATH" ]]; then
