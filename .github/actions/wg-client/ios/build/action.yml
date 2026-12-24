@@ -409,6 +409,8 @@ runs:
       shell: bash
       env:
         PROJ_DIR: ${{ steps.cocos_build.outputs.proj_dir }}
+        APP_VERSION: ${{ inputs.app_version }}
+        VERSION_CODE: ${{ inputs.version_code }}
       run: |
         set -euo pipefail
 
@@ -425,9 +427,7 @@ runs:
 
         while IFS= read -r PROJECT; do
           PROJECTS+=("$PROJECT")
-        done < <(
-          find "$PROJ_DIR" -maxdepth 1 -type d -name "*.xcodeproj" -print
-        )
+        done < <(find "$PROJ_DIR" -maxdepth 1 -type d -name "*.xcodeproj" -print)
 
         if [[ ${#PROJECTS[@]} -ne 1 ]]; then
           echo "::error::Expected exactly one .xcodeproj, found ${#PROJECTS[@]}."
@@ -446,28 +446,20 @@ runs:
 
         XCODE_INFO="$(xcodebuild -list -json -project "$XCODE_PROJECT")"
 
-        if ! jq -e '.project.schemes | type == "array"' <<< "$XCODE_INFO" >/dev/null; then
-          echo "::error::Unable to retrieve Xcode schemes."
-          echo "$XCODE_INFO"
-          exit 1
-        fi
-
-        SCHEMES="$(jq -c '.project.schemes // []' <<< "$XCODE_INFO")"
-        SCHEME_COUNT="$(jq 'length' <<< "$SCHEMES")"
-
-        if [[ "$SCHEME_COUNT" -eq 0 ]]; then
-          echo "::error::No Xcode schemes found."
-          exit 1
-        fi
-
-        # Prefer a scheme matching the generated project name.
-        if jq -e --arg name "$PROJECT_NAME" 'index($name) != null' <<< "$SCHEMES" >/dev/null; then
-          SCHEME="$PROJECT_NAME"
-        elif [[ "$SCHEME_COUNT" -eq 1 ]]; then
-          SCHEME="$(jq -r '.[0]' <<< "$SCHEMES")"
-        else
-          echo "::error::Multiple schemes found and none matches project name '$PROJECT_NAME'."
-          jq -r '.[]' <<< "$SCHEMES"
+        if ! SCHEME="$(
+          jq -er --arg name "$PROJECT_NAME" '
+            .project.schemes
+            | if index($name) != null then
+                $name
+              elif length == 1 then
+                .[0]
+              else
+                error("Unable to select a unique scheme.")
+              end
+          ' <<< "$XCODE_INFO"
+        )"; then
+          echo "::error::Unable to determine Xcode scheme."
+          jq -r '.project.schemes[]?' <<< "$XCODE_INFO"
           exit 1
         fi
 
@@ -489,21 +481,17 @@ runs:
             -json \
             2>"$XCODE_LOG"
         )"; then
-          echo "xcodebuild showBuildSettings completed."
+          :
         else
           XCODE_STATUS=$?
-
           echo "::error::xcodebuild -showBuildSettings failed (exit code: $XCODE_STATUS)."
-          echo "----- xcodebuild stderr -----"
           cat "$XCODE_LOG"
-          echo "----- end stderr -----"
-
           rm -f "$XCODE_LOG"
           exit "$XCODE_STATUS"
         fi
 
         if [[ -s "$XCODE_LOG" ]]; then
-          echo "----- xcodebuild warnings / diagnostics -----"
+          echo "----- xcodebuild diagnostics -----"
           cat "$XCODE_LOG"
           echo "----- end diagnostics -----"
         fi
@@ -511,10 +499,8 @@ runs:
         rm -f "$XCODE_LOG"
 
         if ! jq -e 'type == "array"' <<< "$BUILD_SETTINGS" >/dev/null; then
-          echo "::error::xcodebuild did not return valid JSON build settings."
-          echo "----- xcodebuild stdout -----"
+          echo "::error::Invalid JSON returned by xcodebuild."
           echo "$BUILD_SETTINGS"
-          echo "----- end stdout -----"
           exit 1
         fi
 
@@ -522,32 +508,7 @@ runs:
         # Discover application target
         # --------------------------------------------------
 
-        APP_TARGET_COUNT="$(
-          jq '[
-            .[]
-            | select(
-                .buildSettings.PRODUCT_TYPE
-                == "com.apple.product-type.application"
-              )
-          ] | length' <<< "$BUILD_SETTINGS"
-        )"
-
-        if [[ "$APP_TARGET_COUNT" -ne 1 ]]; then
-          echo "::error::Expected exactly one application target, found $APP_TARGET_COUNT."
-
-          jq -r '
-            .[]
-            | select(
-                .buildSettings.PRODUCT_TYPE
-                == "com.apple.product-type.application"
-              )
-            | "Target: \(.target), Bundle ID: \(.buildSettings.PRODUCT_BUNDLE_IDENTIFIER // "N/A")"
-          ' <<< "$BUILD_SETTINGS"
-
-          exit 1
-        fi
-
-        APP_SETTINGS="$(
+        if ! APP_SETTINGS="$(
           jq -ce '
             [
               .[]
@@ -555,56 +516,75 @@ runs:
                   .buildSettings.PRODUCT_TYPE
                   == "com.apple.product-type.application"
                 )
-            ][0]
+            ]
+            | if length == 1 then
+                .[0]
+              else
+                error("Expected exactly one application target.")
+              end
           ' <<< "$BUILD_SETTINGS"
-        )"
+        )"; then
+          echo "::error::Unable to determine application target."
+          jq -r '
+            .[]
+            | select(.buildSettings.PRODUCT_TYPE == "com.apple.product-type.application")
+            | "Target: \(.target)"
+          ' <<< "$BUILD_SETTINGS"
+          exit 1
+        fi
 
         # --------------------------------------------------
         # Extract application settings
         # --------------------------------------------------
 
-        INFO_PLIST="$(
-          jq -er '.buildSettings.PRODUCT_SETTINGS_PATH' <<< "$APP_SETTINGS"
-        )"
+        APP_TARGET="$(jq -er '.target' <<< "$APP_SETTINGS")"
+        INFO_PLIST="$(jq -er '.buildSettings.PRODUCT_SETTINGS_PATH' <<< "$APP_SETTINGS")"
+        DEVELOPMENT_TEAM="$(jq -er '.buildSettings.DEVELOPMENT_TEAM' <<< "$APP_SETTINGS")"
 
         if [[ ! -f "$INFO_PLIST" ]]; then
           echo "::error::App Info.plist not found: $INFO_PLIST"
           exit 1
         fi
 
-        if ! BUNDLE_IDENTIFIER="$(
+        BUNDLE_IDENTIFIER="$(
           /usr/libexec/PlistBuddy \
             -c 'Print :CFBundleIdentifier' \
-            "$INFO_PLIST" 2>/dev/null
-        )"; then
-          echo "::error::Unable to read CFBundleIdentifier from: $INFO_PLIST"
-          exit 1
-        fi
-
-        if [[ -z "$BUNDLE_IDENTIFIER" ]]; then
-          echo "::error::CFBundleIdentifier is empty in: $INFO_PLIST"
-          exit 1
-        fi
-
-        DEVELOPMENT_TEAM="$(
-          jq -er '.buildSettings.DEVELOPMENT_TEAM' <<< "$APP_SETTINGS"
+            "$INFO_PLIST"
         )"
 
-        APP_TARGET="$(jq -er '.target' <<< "$APP_SETTINGS")"
+        # --------------------------------------------------
+        # Apply workflow version settings
+        # --------------------------------------------------
 
-        if [[ -z "$BUNDLE_IDENTIFIER" ]]; then
-          echo "::error::PRODUCT_BUNDLE_IDENTIFIER is empty."
+        if [[ -z "$APP_VERSION" || -z "$VERSION_CODE" ]]; then
+          echo "::error::APP_VERSION or VERSION_CODE is empty."
           exit 1
         fi
 
-        if [[ -z "$DEVELOPMENT_TEAM" ]]; then
-          echo "::error::DEVELOPMENT_TEAM is empty."
+        /usr/libexec/PlistBuddy \
+          -c "Set :CFBundleShortVersionString $APP_VERSION" \
+          -c "Set :CFBundleVersion $VERSION_CODE" \
+          "$INFO_PLIST"
+
+        ACTUAL_APP_VERSION="$(
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO_PLIST"
+        )"
+
+        ACTUAL_VERSION_CODE="$(
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$INFO_PLIST"
+        )"
+
+        if [[ "$ACTUAL_APP_VERSION" != "$APP_VERSION" ||
+              "$ACTUAL_VERSION_CODE" != "$VERSION_CODE" ]]; then
+          echo "::error::Failed to apply workflow version settings."
           exit 1
         fi
 
         echo "App target: $APP_TARGET"
         echo "Bundle identifier: $BUNDLE_IDENTIFIER"
         echo "Development team: $DEVELOPMENT_TEAM"
+        echo "App version: $ACTUAL_APP_VERSION"
+        echo "Build version: $ACTUAL_VERSION_CODE"
 
         # --------------------------------------------------
         # Export outputs
