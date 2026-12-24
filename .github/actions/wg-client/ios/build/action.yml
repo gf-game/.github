@@ -125,7 +125,7 @@ runs:
         NPM_CONFIG_USERCONFIG="$npmrc" npm ci
 
     - name: Install admob extensions
-      if: false
+      #if: false
       shell: bash
       working-directory: ${{ inputs.client_dir }}
       run: |
