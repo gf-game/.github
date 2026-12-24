@@ -4,6 +4,25 @@ source "${_bundle_lib_dir}/../../../util/bash-libs/string.sh"
 source "${_bundle_lib_dir}/../../../util/bash-libs/path.sh"
 unset _bundle_lib_dir
 
+# Usage: sn=$(compute_bundle_registry_sn "${app_sn}" "${env_name}")
+# Prints the bundle registry's serial number (SN): the 64-character lowercase sha256 hex digest of
+# '<app_sn>|<env_name>', with app_sn and env_name trimmed of leading/trailing whitespace first.
+# The same inputs always give the same SN. Fails if app_sn or env_name is empty or whitespace-only.
+compute_bundle_registry_sn() {
+    local app_sn="$1"
+    app_sn="$(trim_non_empty app_sn)" || return 1
+
+    local env_name="$2"
+    env_name="$(trim_non_empty env_name)" || return 1
+
+    # The values are hashed exactly as trimmed: changing the format changes every bundle registry SN,
+    # and with it where the bundles are deployed.
+    local sn
+    sn="$(printf '%s' "${app_sn}|${env_name}" | sha256sum | cut -d' ' -f1)" || return 1
+
+    printf '%s' "${sn}"
+}
+
 # Usage: dir=$(make_bundle_dir "${root}" "${repo_slug}" "${branch_slug}" \
 #            "${cocos_version}" "${platform}" "${app_version}" "${env_slug}")
 # Creates the directory

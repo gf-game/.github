@@ -98,7 +98,7 @@ jobs:
           env_slug: ${{ steps.metadata.outputs.env_slug }}
 
       - name: Deploy app config
-        uses: gf-game/.github/.github/actions/wg-client/data/app-config/deploy-self-hosted@6f41a3818e5e5b311d49b4dec28ddc7a7d5fc76d
+        uses: gf-game/.github/.github/actions/wg-client/data/app-config/deploy-self-hosted@1c1c627cc0b33fce8a57375bbddc28c34e5fa903
         with:
           app_config: ${{ steps.metadata.outputs.app_config }}
           app_config_link_root: ${{ steps.metadata.outputs.app_config_link_root }}
@@ -107,11 +107,11 @@ jobs:
           portal_url: ${{ steps.metadata.outputs.portal_url }}
           game_server_url: ${{ steps.metadata.outputs.game_server_url }}
           bundle_cdn_url: ${{ steps.metadata.outputs.bundle_cdn_url }}
-          bundle_artifact_name: ${{ inputs.bundle_artifact_name }}
+          include_bundle_cdn_url: ${{ inputs.bundle_artifact_name != '' }}
           bundle_registry_sn: ${{ steps.metadata.outputs.bundle_registry_sn }}
           repo_slug: ${{ steps.metadata.outputs.repo_slug }}
-          branch_slug: ${{ steps.metadata.outputs.branch_slug }}
-          env_slug: ${{ steps.metadata.outputs.env_slug }}
+          branch: ${{ steps.metadata.outputs.branch_name }}
+          env: ${{ inputs.deploy_env }}
           cocos_version: ${{ steps.metadata.outputs.cocos_version }}
           platform: ${{ steps.metadata.outputs.platform }}
           app_version: ${{ steps.metadata.outputs.app_version }}

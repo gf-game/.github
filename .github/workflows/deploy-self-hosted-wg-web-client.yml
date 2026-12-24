@@ -72,7 +72,7 @@ jobs:
           deploy_file_dir: ${{ steps.metadata.outputs.deploy_file_dir }}
 
       - name: Deploy
-        uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/deploy@fa827d98dafb25b7e31bb2251a1bf95f94db8bb1
+        uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/deploy@9023db5c92d07e3998ea92feb167fe85e23e570f
         with:
           project_name: ${{ steps.metadata.outputs.project_name }}
           compose_file: ${{ steps.files.outputs.compose_file }}
@@ -81,6 +81,7 @@ jobs:
           env_name: ${{ inputs.deploy_env }}
           env_slug: ${{ steps.metadata.outputs.env_slug }}
           repo_slug: ${{ steps.metadata.outputs.repo_slug }}
+          branch_name: ${{ steps.metadata.outputs.branch_name }}
           branch_slug: ${{ steps.metadata.outputs.branch_slug }}
           cocos_version: ${{ steps.metadata.outputs.cocos_version }}
           platform: ${{ steps.metadata.outputs.platform }}
