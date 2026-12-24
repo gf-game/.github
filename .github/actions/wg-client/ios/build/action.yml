@@ -1,0 +1,1008 @@
+name: Build iOS Client
+description: Build the Cocos Creator iOS client and upload the IPA artifact
+
+inputs:
+  branch:
+    description: Branch to check out and build
+    required: true
+
+  build_env:
+    description: Target build environment (dev/staging/live)
+    required: true
+
+  debug:
+    description: Build in debug mode (true/false)
+    required: true
+
+  extra_build_config:
+    description: Extra Cocos build config
+    required: true
+
+  app_version:
+    description: Application version (semantic version, e.g. 1.2.3)
+    required: true
+
+  version_code:
+    description: iOS build number (positive integer)
+    required: true
+
+  client_dir:
+    description: Path to the client, relative to the repo root
+    required: true
+
+  app_config_url:
+    description: URL of the app-config service
+    required: true
+
+  keychain_password:
+    description: Password used to unlock the existing macOS login keychain
+    required: true
+
+outputs:
+  # Kept for backward compatibility. This is the IPA artifact name, not a Docker image tag.
+  image_tag:
+    description: Name of the uploaded iOS IPA artifact
+    value: ${{ steps.env.outputs.image_tag }}
+
+  bundle_artifact_name:
+    description: Name of the uploaded workflow artifact containing remote bundles, or empty if none
+    value: ${{ steps.bundle_output.outputs.bundle_artifact_name }}
+
+  src_branch:
+    description: Resolved source branch name
+    value: ${{ steps.resolve-branch-head.outputs.branch_name }}
+
+  src_commit_sha:
+    description: Resolved source commit SHA used for the build
+    value: ${{ steps.resolve-branch-head.outputs.sha }}
+
+  app_version:
+    description: Application version
+    value: ${{ inputs.app_version }}
+
+  version_code:
+    description: iOS build number
+    value: ${{ inputs.version_code }}
+
+  app_sn:
+    description: Resolved application serial number
+    value: ${{ steps.app_sn.outputs.value }}
+
+  platform:
+    description: Cocos build platform identifier
+    value: ${{ steps.env.outputs.platform }}
+
+  cocos_version:
+    description: Cocos Creator version read from package.json
+    value: ${{ steps.env.outputs.cocos_version }}
+
+runs:
+  using: composite
+  steps:
+    # --------------------------------------------------
+    # Resolve source
+    # --------------------------------------------------
+
+    - name: Resolve the branch's head sha
+      id: resolve-branch-head
+      uses: gf-game/.github/.github/actions/util/resolve-branch-head-sha@3b517fdb57421cfb430ef727cfec2967fe091682
+      with:
+        branch: ${{ inputs.branch }}
+        token: ${{ github.token }}
+
+    - name: Check out repository
+      uses: actions/checkout@v6.0.3
+      with:
+        ref: ${{ steps.resolve-branch-head.outputs.sha }}
+        persist-credentials: false
+        clean: false
+        lfs: true
+
+    - name: Clean workspace (preserve build caches)
+      shell: bash
+      working-directory: ${{ inputs.client_dir }}
+      run: |
+        set -euo pipefail
+        git clean -ffdx -e Client/library -e Client/temp -e Client/node_modules
+
+    # --------------------------------------------------
+    # Dependencies
+    # --------------------------------------------------
+
+    - name: Install dependencies
+      shell: bash
+      working-directory: ${{ inputs.client_dir }}
+      env:
+        NODE_AUTH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+
+        npmrc="$RUNNER_TEMP/.npmrc"
+        trap 'rm -f "$npmrc"' EXIT
+
+        # Keep the token in the environment instead of writing it into the file.
+        printf '%s\n' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' > "$npmrc"
+        NPM_CONFIG_USERCONFIG="$npmrc" npm ci
+
+    - name: Install admob extensions
+      if: false
+      shell: bash
+      working-directory: ${{ inputs.client_dir }}
+      run: |
+        set -euo pipefail
+        node ./node_modules/@gf-game/wg-lib/tools/admob/install.cjs --project .
+
+    # --------------------------------------------------
+    # Environment
+    # --------------------------------------------------
+
+    - name: Compute env variables
+      id: env
+      shell: bash
+      working-directory: ${{ inputs.client_dir }}
+      env:
+        PLATFORM: ios
+        BRANCH_SHA: ${{ steps.resolve-branch-head.outputs.sha }}
+        BUILD_ENV: ${{ inputs.build_env }}
+        SEMVER_LIB: ${{ github.action_path }}/../../../util/bash-libs/semver.sh
+        STRING_LIB: ${{ github.action_path }}/../../../util/bash-libs/string.sh
+      run: |
+        set -euo pipefail
+
+        source "$SEMVER_LIB"
+        source "$STRING_LIB"
+
+        PROJECT_PATH="$(pwd -P)"
+        SHORT_SHA="${BRANCH_SHA:0:7}"
+        BUILD_ENV_SLUG="$(slugify BUILD_ENV)"
+        IMAGE_TAG="$PLATFORM-$BUILD_ENV_SLUG-$SHORT_SHA"
+
+        COCOS_VERSION="$(jq -er '.creator.version' package.json)"
+        validate_semver COCOS_VERSION
+
+        BUILD_PATH="$PROJECT_PATH/build"
+        BUILD_CONFIG_PATH="$PROJECT_PATH/build-config.json"
+        BUILD_LOG_PATH="$PROJECT_PATH/build.log"
+
+        echo "platform=$PLATFORM" >> "$GITHUB_OUTPUT"
+        echo "build_env_slug=$BUILD_ENV_SLUG" >> "$GITHUB_OUTPUT"
+        echo "image_tag=$IMAGE_TAG" >> "$GITHUB_OUTPUT"
+
+        echo "project_path=$PROJECT_PATH" >> "$GITHUB_OUTPUT"
+        echo "build_path=$BUILD_PATH" >> "$GITHUB_OUTPUT"
+        echo "build_config_path=$BUILD_CONFIG_PATH" >> "$GITHUB_OUTPUT"
+        echo "build_config_artifact_name=$PLATFORM-$BUILD_ENV_SLUG-build-config" >> "$GITHUB_OUTPUT"
+
+        echo "build_log_path=$BUILD_LOG_PATH" >> "$GITHUB_OUTPUT"
+        echo "build_log_artifact_name=$PLATFORM-$BUILD_ENV_SLUG-build-log" >> "$GITHUB_OUTPUT"
+
+        echo "remote_bundle_dir=$BUILD_PATH/$PLATFORM/remote" >> "$GITHUB_OUTPUT"
+        echo "bundle_artifact_name=$PLATFORM-$BUILD_ENV_SLUG-bundle" >> "$GITHUB_OUTPUT"
+
+        echo "cocos_version=$COCOS_VERSION" >> "$GITHUB_OUTPUT"
+        echo "cocos_exe=/Applications/Cocos/Creator/$COCOS_VERSION/CocosCreator.app/Contents/MacOS/CocosCreator" >> "$GITHUB_OUTPUT"
+
+    - name: Resolve app SN
+      id: app_sn
+      uses: gf-game/.github/.github/actions/util/resolve-app-sn@cd925815cc2ea31c72f036289df7e7ca87bc8e23
+      with:
+        repository: ${{ github.repository }}
+        branch: ${{ steps.resolve-branch-head.outputs.branch_name }}
+        cocos-version: ${{ steps.env.outputs.cocos_version }}
+        platform: ${{ steps.env.outputs.platform }}
+        app-version: ${{ inputs.app_version }}
+
+    # --------------------------------------------------
+    # Cocos build config / AppInfo
+    # --------------------------------------------------
+
+    - name: Create Cocos build config
+      id: build_config
+      shell: bash
+      env:
+        DEBUG: ${{ inputs.debug }}
+        PLATFORM: ${{ steps.env.outputs.platform }}
+        EXTRA_BUILD_CONFIG: ${{ inputs.extra_build_config }}
+        BUILD_PATH: ${{ steps.env.outputs.build_path }}
+        BUILD_CONFIG_PATH: ${{ steps.env.outputs.build_config_path }}
+      run: |
+        set -euo pipefail
+
+        DEBUG_VALUE="$(printf '%s' "$DEBUG" | tr '[:upper:]' '[:lower:]')"
+
+        if [[ "$DEBUG_VALUE" != "true" && "$DEBUG_VALUE" != "false" ]]; then
+          echo "::error::debug must be true or false."
+          exit 1
+        fi
+
+        jq -n \
+          --arg platform "$PLATFORM" \
+          --arg build_path "$BUILD_PATH" \
+          --argjson debug "$DEBUG_VALUE" \
+          --argjson extra "$EXTRA_BUILD_CONFIG" \
+          '{
+            platform: $platform,
+            debug: $debug,
+            buildPath: $build_path
+          } * $extra' > "$BUILD_CONFIG_PATH"
+
+    - name: Upload Cocos build config
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.env.outputs.build_config_artifact_name }}
+        path: ${{ steps.env.outputs.build_config_path }}
+        if-no-files-found: error
+        retention-days: 7
+
+    - name: Resolve AppInfo
+      id: app_info
+      uses: gf-game/.github/.github/actions/wg-client/resolve-app-info@c8a8506fa92e14d4bba0131433473426575ada9a
+      with:
+        app-sn: ${{ steps.app_sn.outputs.value }}
+        app-version: ${{ inputs.app_version }}
+        commit-sha: ${{ steps.resolve-branch-head.outputs.sha }}
+        app-config-url: ${{ inputs.app_config_url }}
+
+    - name: Save AppInfo
+      shell: bash
+      env:
+        PROJECT_PATH: ${{ steps.env.outputs.project_path }}
+        APP_INFO: ${{ steps.app_info.outputs.value }}
+      run: |
+        set -euo pipefail
+
+        APP_INFO_DIR="$PROJECT_PATH/assets/app-info"
+        mkdir -p "$APP_INFO_DIR"
+
+        printf '%s\n' "$APP_INFO" | jq -e . > "$APP_INFO_DIR/app-info.json"
+        cat "$APP_INFO_DIR/app-info.json"
+
+    # --------------------------------------------------
+    # Select provisioning profile
+    # --------------------------------------------------
+
+    - name: Select iOS provisioning profile
+      id: select_profile
+      shell: bash
+      env:
+        BUILD_ENV: ${{ inputs.build_env }}
+        PROJECT_PATH: ${{ steps.env.outputs.project_path }}
+      run: |
+        set -euo pipefail
+
+        case "$BUILD_ENV" in
+          *-dev)
+            PROFILE_FILE="boss_adhoc.mobileprovision"
+            PROFILE_KIND="adhoc"
+            EXPORT_METHOD="ad-hoc"
+            ;;
+          *-staging|*-live)
+            PROFILE_FILE="boss_release.mobileprovision"
+            PROFILE_KIND="app-store"
+            EXPORT_METHOD="app-store-connect"
+            ;;
+          *)
+            echo "::error::Unsupported build_env: $BUILD_ENV"
+            exit 1
+            ;;
+        esac
+
+        PROFILE_SOURCE="$PROJECT_PATH/build-templates/ios/provisioning/$PROFILE_FILE"
+
+        if [[ ! -f "$PROFILE_SOURCE" ]]; then
+          echo "::error::Provisioning profile not found: $PROFILE_SOURCE"
+          exit 1
+        fi
+
+        echo "profile_file=$PROFILE_FILE" >> "$GITHUB_OUTPUT"
+        echo "profile_kind=$PROFILE_KIND" >> "$GITHUB_OUTPUT"
+        echo "export_method=$EXPORT_METHOD" >> "$GITHUB_OUTPUT"
+
+        echo "Selected profile: $PROFILE_FILE"
+        echo "Export method: $EXPORT_METHOD"
+
+    # --------------------------------------------------
+    # Cocos Creator build
+    # --------------------------------------------------
+
+    - name: Build with Cocos Creator CLI
+      id: cocos_build
+      shell: bash
+      env:
+        COCOS_EXE: ${{ steps.env.outputs.cocos_exe }}
+        PROJECT_PATH: ${{ steps.env.outputs.project_path }}
+        BUILD_CONFIG_PATH: ${{ steps.env.outputs.build_config_path }}
+        BUILD_LOG_PATH: ${{ steps.env.outputs.build_log_path }}
+        BUILD_PATH: ${{ steps.env.outputs.build_path }}
+        PLATFORM: ${{ steps.env.outputs.platform }}
+        APP_VERSION: ${{ inputs.app_version }}
+        VERSION_CODE: ${{ inputs.version_code }}
+      run: |
+        set -euo pipefail
+
+        mkdir -p "$(dirname "$BUILD_LOG_PATH")"
+        : > "$BUILD_LOG_PATH"
+
+        if [[ ! "$APP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          echo "::error::Invalid app_version '$APP_VERSION'. Expected semantic version X.Y.Z."
+          exit 1
+        fi
+
+        if [[ ! "$VERSION_CODE" =~ ^[1-9][0-9]*$ ]]; then
+          echo "::error::Invalid version_code '$VERSION_CODE'. Expected a positive integer."
+          exit 1
+        fi
+
+        if [[ ! -x "$COCOS_EXE" ]]; then
+          echo "::error::Cocos Creator executable not found: $COCOS_EXE"
+          exit 1
+        fi
+
+        PROJ_DIR="$BUILD_PATH/$PLATFORM/proj"
+        OUTPUT_DIR="$BUILD_PATH/$PLATFORM/artifacts"
+
+        rm -rf "$OUTPUT_DIR"
+        mkdir -p "$OUTPUT_DIR"
+
+        echo "Building Cocos project: $PROJECT_PATH"
+
+        set +e
+        "$COCOS_EXE" \
+          --verbose \
+          --project "$PROJECT_PATH" \
+          --build "configPath=$BUILD_CONFIG_PATH" \
+          2>&1 | tee "$BUILD_LOG_PATH"
+
+        EXIT_CODE=${PIPESTATUS[0]}
+        set -e
+
+        echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+
+        # Cocos Creator CLI returns 36 when the build succeeds.
+        if [[ "$EXIT_CODE" != "36" ]]; then
+          echo "::error::Cocos Creator build failed with exit code $EXIT_CODE"
+          exit 1
+        fi
+
+        if [[ ! -d "$PROJ_DIR" ]]; then
+          echo "::error::Xcode project directory not found: $PROJ_DIR"
+          exit 1
+        fi
+
+        PROJ_DIR="$(cd "$PROJ_DIR" && pwd -P)"
+        OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)"
+
+        echo "proj_dir=$PROJ_DIR" >> "$GITHUB_OUTPUT"
+        echo "output_dir=$OUTPUT_DIR" >> "$GITHUB_OUTPUT"
+
+        echo "Cocos iOS project generated: $PROJ_DIR"
+
+    - name: Upload Cocos build log
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.env.outputs.build_log_artifact_name }}
+        path: ${{ steps.env.outputs.build_log_path }}
+        if-no-files-found: ignore
+        retention-days: 7
+
+    - name: Verify Cocos Creator build succeeded
+      if: always() && steps.cocos_build.outcome != 'skipped'
+      shell: bash
+      env:
+        PLATFORM: ${{ steps.env.outputs.platform }}
+        BUILD_EXIT_CODE: ${{ steps.cocos_build.outputs.exit_code }}
+      run: |
+        if [[ "$BUILD_EXIT_CODE" != "36" ]]; then
+          echo "::error::Cocos Creator build failed for platform '$PLATFORM'. Exit code: $BUILD_EXIT_CODE"
+          exit 1
+        fi
+
+        echo "Cocos Creator build succeeded for platform '$PLATFORM'."
+
+    # --------------------------------------------------
+    # Resolve generated Xcode project settings
+    # --------------------------------------------------
+
+    - name: Resolve Xcode project and build settings
+      id: xcode_settings
+      shell: bash
+      env:
+        PROJ_DIR: ${{ steps.cocos_build.outputs.proj_dir }}
+        APP_VERSION: ${{ inputs.app_version }}
+        VERSION_CODE: ${{ inputs.version_code }}
+      run: |
+        set -euo pipefail
+
+        if [[ ! -d "$PROJ_DIR" ]]; then
+          echo "::error::Xcode project directory not found: $PROJ_DIR"
+          exit 1
+        fi
+
+        # --------------------------------------------------
+        # Discover Xcode project
+        # --------------------------------------------------
+
+        PROJECTS=()
+
+        while IFS= read -r PROJECT; do
+          PROJECTS+=("$PROJECT")
+        done < <(find "$PROJ_DIR" -maxdepth 1 -type d -name "*.xcodeproj" -print)
+
+        if [[ ${#PROJECTS[@]} -ne 1 ]]; then
+          echo "::error::Expected exactly one .xcodeproj, found ${#PROJECTS[@]}."
+          printf '%s\n' "${PROJECTS[@]}"
+          exit 1
+        fi
+
+        XCODE_PROJECT="${PROJECTS[0]}"
+        PROJECT_NAME="$(basename "$XCODE_PROJECT" .xcodeproj)"
+
+        echo "Xcode project: $XCODE_PROJECT"
+
+        # --------------------------------------------------
+        # Discover scheme
+        # --------------------------------------------------
+
+        XCODE_INFO="$(xcodebuild -list -json -project "$XCODE_PROJECT")"
+
+        if ! SCHEME="$(
+          jq -er --arg name "$PROJECT_NAME" '
+            .project.schemes
+            | if index($name) != null then
+                $name
+              elif length == 1 then
+                .[0]
+              else
+                error("Unable to select a unique scheme.")
+              end
+          ' <<< "$XCODE_INFO"
+        )"; then
+          echo "::error::Unable to determine Xcode scheme."
+          jq -r '.project.schemes[]?' <<< "$XCODE_INFO"
+          exit 1
+        fi
+
+        echo "Selected scheme: $SCHEME"
+
+        # --------------------------------------------------
+        # Resolve build settings
+        # --------------------------------------------------
+
+        XCODE_LOG="$(mktemp)"
+
+        if BUILD_SETTINGS="$(
+          xcodebuild \
+            -project "$XCODE_PROJECT" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -showBuildSettings \
+            -json \
+            2>"$XCODE_LOG"
+        )"; then
+          :
+        else
+          XCODE_STATUS=$?
+          echo "::error::xcodebuild -showBuildSettings failed (exit code: $XCODE_STATUS)."
+          cat "$XCODE_LOG"
+          rm -f "$XCODE_LOG"
+          exit "$XCODE_STATUS"
+        fi
+
+        if [[ -s "$XCODE_LOG" ]]; then
+          echo "----- xcodebuild diagnostics -----"
+          cat "$XCODE_LOG"
+          echo "----- end diagnostics -----"
+        fi
+
+        rm -f "$XCODE_LOG"
+
+        if ! jq -e 'type == "array"' <<< "$BUILD_SETTINGS" >/dev/null; then
+          echo "::error::Invalid JSON returned by xcodebuild."
+          echo "$BUILD_SETTINGS"
+          exit 1
+        fi
+
+        # --------------------------------------------------
+        # Discover application target
+        # --------------------------------------------------
+
+        if ! APP_SETTINGS="$(
+          jq -ce '
+            [
+              .[]
+              | select(
+                  .buildSettings.PRODUCT_TYPE
+                  == "com.apple.product-type.application"
+                )
+            ]
+            | if length == 1 then
+                .[0]
+              else
+                error("Expected exactly one application target.")
+              end
+          ' <<< "$BUILD_SETTINGS"
+        )"; then
+          echo "::error::Unable to determine application target."
+          jq -r '
+            .[]
+            | select(.buildSettings.PRODUCT_TYPE == "com.apple.product-type.application")
+            | "Target: \(.target)"
+          ' <<< "$BUILD_SETTINGS"
+          exit 1
+        fi
+
+        # --------------------------------------------------
+        # Extract application settings
+        # --------------------------------------------------
+
+        APP_TARGET="$(jq -er '.target' <<< "$APP_SETTINGS")"
+        INFO_PLIST="$(jq -er '.buildSettings.PRODUCT_SETTINGS_PATH' <<< "$APP_SETTINGS")"
+        DEVELOPMENT_TEAM="$(jq -er '.buildSettings.DEVELOPMENT_TEAM' <<< "$APP_SETTINGS")"
+
+        if [[ ! -f "$INFO_PLIST" ]]; then
+          echo "::error::App Info.plist not found: $INFO_PLIST"
+          exit 1
+        fi
+
+        BUNDLE_IDENTIFIER="$(
+          /usr/libexec/PlistBuddy \
+            -c 'Print :CFBundleIdentifier' \
+            "$INFO_PLIST"
+        )"
+
+        # --------------------------------------------------
+        # Apply workflow version settings
+        # --------------------------------------------------
+
+        if [[ -z "$APP_VERSION" || -z "$VERSION_CODE" ]]; then
+          echo "::error::APP_VERSION or VERSION_CODE is empty."
+          exit 1
+        fi
+
+        /usr/libexec/PlistBuddy \
+          -c "Set :CFBundleShortVersionString $APP_VERSION" \
+          -c "Set :CFBundleVersion $VERSION_CODE" \
+          "$INFO_PLIST"
+
+        ACTUAL_APP_VERSION="$(
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$INFO_PLIST"
+        )"
+
+        ACTUAL_VERSION_CODE="$(
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$INFO_PLIST"
+        )"
+
+        if [[ "$ACTUAL_APP_VERSION" != "$APP_VERSION" ||
+              "$ACTUAL_VERSION_CODE" != "$VERSION_CODE" ]]; then
+          echo "::error::Failed to apply workflow version settings."
+          exit 1
+        fi
+
+        echo "App target: $APP_TARGET"
+        echo "Bundle identifier: $BUNDLE_IDENTIFIER"
+        echo "Development team: $DEVELOPMENT_TEAM"
+        echo "App version: $ACTUAL_APP_VERSION"
+        echo "Build version: $ACTUAL_VERSION_CODE"
+
+        # --------------------------------------------------
+        # Export outputs
+        # --------------------------------------------------
+
+        {
+          echo "project=$XCODE_PROJECT"
+          echo "scheme=$SCHEME"
+          echo "app_target=$APP_TARGET"
+          echo "bundle_identifier=$BUNDLE_IDENTIFIER"
+          echo "development_team=$DEVELOPMENT_TEAM"
+        } >> "$GITHUB_OUTPUT"
+
+
+    # --------------------------------------------------
+    # Unlock existing login keychain
+    # --------------------------------------------------
+
+    - name: Unlock macOS Login Keychain
+      shell: bash
+      env:
+        KEYCHAIN_PASSWORD: ${{ inputs.keychain_password }}
+      run: |
+        set -euo pipefail
+
+        KEYCHAIN_PATH="$HOME/Library/Keychains/login.keychain-db"
+
+        if [[ ! -f "$KEYCHAIN_PATH" ]]; then
+          echo "::error::Login keychain not found: $KEYCHAIN_PATH"
+          exit 1
+        fi
+
+        security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+
+        IDENTITIES="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH")"
+        echo "$IDENTITIES"
+
+        if ! grep -q 'Apple Distribution' <<< "$IDENTITIES"; then
+          echo "::error::No valid Apple Distribution identity found in login keychain."
+          exit 1
+        fi
+
+    # --------------------------------------------------
+    # Validate and install provisioning profile
+    # --------------------------------------------------
+
+    - name: Validate and install provisioning profile
+      id: provisioning_profile
+      shell: bash
+      env:
+        PROJECT_PATH: ${{ steps.env.outputs.project_path }}
+        PROFILE_FILE: ${{ steps.select_profile.outputs.profile_file }}
+        PROFILE_KIND: ${{ steps.select_profile.outputs.profile_kind }}
+        BUNDLE_IDENTIFIER: ${{ steps.xcode_settings.outputs.bundle_identifier }}
+        DEVELOPMENT_TEAM: ${{ steps.xcode_settings.outputs.development_team }}
+        IMAGE_TAG: ${{ steps.env.outputs.image_tag }}
+      run: |
+        set -euo pipefail
+
+        PROFILE_SOURCE="$PROJECT_PATH/build-templates/ios/provisioning/$PROFILE_FILE"
+        PROFILE_PLIST="$RUNNER_TEMP/$IMAGE_TAG-profile.plist"
+
+        security cms -D -i "$PROFILE_SOURCE" > "$PROFILE_PLIST"
+
+        PROFILE_UUID=$(
+          /usr/libexec/PlistBuddy -c 'Print :UUID' "$PROFILE_PLIST"
+        )
+        PROFILE_NAME=$(
+          /usr/libexec/PlistBuddy -c 'Print :Name' "$PROFILE_PLIST"
+        )
+        PROFILE_TEAM_ID=$(
+          /usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$PROFILE_PLIST"
+        )
+        PROFILE_APP_ID=$(
+          /usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$PROFILE_PLIST"
+        )
+        GET_TASK_ALLOW=$(
+          /usr/libexec/PlistBuddy -c 'Print :Entitlements:get-task-allow' "$PROFILE_PLIST"
+        )
+
+        EXPECTED_APP_ID="$PROFILE_TEAM_ID.$BUNDLE_IDENTIFIER"
+
+        if [[ "$PROFILE_TEAM_ID" != "$DEVELOPMENT_TEAM" ]]; then
+          echo "::error::Provisioning Profile Team ID does not match Xcode DEVELOPMENT_TEAM."
+          echo "Profile: $PROFILE_TEAM_ID"
+          echo "Xcode:   $DEVELOPMENT_TEAM"
+          exit 1
+        fi
+
+        if [[ "$PROFILE_APP_ID" != "$EXPECTED_APP_ID" ]]; then
+          echo "::error::Provisioning Profile App ID does not match the Xcode Bundle Identifier."
+          echo "Profile:  $PROFILE_APP_ID"
+          echo "Expected: $EXPECTED_APP_ID"
+          exit 1
+        fi
+
+        if [[ "$GET_TASK_ALLOW" != "false" ]]; then
+          echo "::error::Expected a distribution provisioning profile (get-task-allow=false)."
+          exit 1
+        fi
+
+        case "$PROFILE_KIND" in
+          adhoc)
+            if ! /usr/libexec/PlistBuddy -c 'Print :ProvisionedDevices' "$PROFILE_PLIST" >/dev/null 2>&1; then
+              echo "::error::Ad Hoc profile does not contain ProvisionedDevices."
+              exit 1
+            fi
+            ;;
+          app-store)
+            if /usr/libexec/PlistBuddy -c 'Print :ProvisionedDevices' "$PROFILE_PLIST" >/dev/null 2>&1; then
+              echo "::error::Expected an App Store Connect profile, but ProvisionedDevices exists."
+              exit 1
+            fi
+            ;;
+          *)
+            echo "::error::Unknown profile kind: $PROFILE_KIND"
+            exit 1
+            ;;
+        esac
+
+        PROFILE_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+        PROFILE_DEST="$PROFILE_DIR/$PROFILE_UUID.mobileprovision"
+        PROFILE_BACKUP="$RUNNER_TEMP/$IMAGE_TAG-profile-backup.mobileprovision"
+
+        mkdir -p "$PROFILE_DIR"
+
+        PROFILE_EXISTED=false
+
+        # Preserve an existing profile with the same UUID and restore it at cleanup.
+        if [[ -f "$PROFILE_DEST" ]]; then
+          cp "$PROFILE_DEST" "$PROFILE_BACKUP"
+          PROFILE_EXISTED=true
+        fi
+
+        cp "$PROFILE_SOURCE" "$PROFILE_DEST"
+
+        echo "name=$PROFILE_NAME" >> "$GITHUB_OUTPUT"
+        echo "uuid=$PROFILE_UUID" >> "$GITHUB_OUTPUT"
+        echo "dest=$PROFILE_DEST" >> "$GITHUB_OUTPUT"
+        echo "backup=$PROFILE_BACKUP" >> "$GITHUB_OUTPUT"
+        echo "existed=$PROFILE_EXISTED" >> "$GITHUB_OUTPUT"
+
+        echo "Installed provisioning profile: $PROFILE_NAME"
+
+    # --------------------------------------------------
+    # Xcode archive and IPA export
+    # --------------------------------------------------
+
+    - name: Build and export iOS IPA
+      id: build_ios
+      shell: bash
+      env:
+        XCODE_PROJECT: ${{ steps.xcode_settings.outputs.project }}
+        XCODE_SCHEME: ${{ steps.xcode_settings.outputs.scheme }}
+        BUNDLE_IDENTIFIER: ${{ steps.xcode_settings.outputs.bundle_identifier }}
+        PROFILE_NAME: ${{ steps.provisioning_profile.outputs.name }}
+        EXPORT_METHOD: ${{ steps.select_profile.outputs.export_method }}
+        APPLE_TEAM_ID: ${{ steps.xcode_settings.outputs.development_team }}
+        APP_VERSION: ${{ inputs.app_version }}
+        VERSION_CODE: ${{ inputs.version_code }}
+        IMAGE_TAG: ${{ steps.env.outputs.image_tag }}
+        OUTPUT_DIR: ${{ steps.cocos_build.outputs.output_dir }}
+        BUILD_LOG_PATH: ${{ steps.env.outputs.build_log_path }}
+      run: |
+        set -euo pipefail
+
+        ARCHIVE_PATH="$RUNNER_TEMP/$IMAGE_TAG.xcarchive"
+        EXPORT_DIR="$RUNNER_TEMP/$IMAGE_TAG-export"
+        EXPORT_OPTIONS="$RUNNER_TEMP/$IMAGE_TAG-ExportOptions.plist"
+
+        rm -rf "$ARCHIVE_PATH" "$EXPORT_DIR"
+        rm -f "$EXPORT_OPTIONS"
+
+        mkdir -p "$OUTPUT_DIR"
+
+        # --------------------------------------------------
+        # Validate export settings
+        # --------------------------------------------------
+
+        for VAR_NAME in \
+          XCODE_PROJECT \
+          XCODE_SCHEME \
+          BUNDLE_IDENTIFIER \
+          PROFILE_NAME \
+          EXPORT_METHOD \
+          APPLE_TEAM_ID \
+          APP_VERSION \
+          VERSION_CODE \
+          IMAGE_TAG \
+          OUTPUT_DIR \
+          BUILD_LOG_PATH
+        do
+          if [[ -z "${!VAR_NAME:-}" ]]; then
+            echo "::error::$VAR_NAME is empty."
+            exit 1
+          fi
+        done
+
+        # --------------------------------------------------
+        # Archive
+        # --------------------------------------------------
+
+        echo "Archiving Xcode project..."
+
+        xcodebuild archive \
+          -project "$XCODE_PROJECT" \
+          -scheme "$XCODE_SCHEME" \
+          -configuration Release \
+          -destination "generic/platform=iOS" \
+          -archivePath "$ARCHIVE_PATH" \
+          CODE_SIGN_STYLE=Manual \
+          CODE_SIGN_IDENTITY="Apple Distribution" \
+          PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+          MARKETING_VERSION="$APP_VERSION" \
+          CURRENT_PROJECT_VERSION="$VERSION_CODE" \
+          2>&1 | tee -a "$BUILD_LOG_PATH"
+
+        if [[ ! -d "$ARCHIVE_PATH" ]]; then
+          echo "::error::Xcode archive was not generated: $ARCHIVE_PATH"
+          exit 1
+        fi
+
+        # --------------------------------------------------
+        # Create ExportOptions.plist
+        # --------------------------------------------------
+
+        echo "Creating ExportOptions.plist..."
+
+        cat > "$EXPORT_OPTIONS" <<EOF
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>method</key>
+            <string>$EXPORT_METHOD</string>
+            <key>destination</key>
+            <string>export</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>teamID</key>
+            <string>$APPLE_TEAM_ID</string>
+            <key>signingCertificate</key>
+            <string>Apple Distribution</string>
+            <key>stripSwiftSymbols</key>
+            <true/>
+            <key>provisioningProfiles</key>
+            <dict>
+                <key>$BUNDLE_IDENTIFIER</key>
+                <string>$PROFILE_NAME</string>
+            </dict>
+        </dict>
+        </plist>
+        EOF
+
+        if [[ ! -s "$EXPORT_OPTIONS" ]]; then
+          echo "::error::ExportOptions.plist is empty."
+          exit 1
+        fi
+
+        if ! plutil -lint "$EXPORT_OPTIONS"; then
+          echo "::error::ExportOptions.plist is invalid."
+          exit 1
+        fi
+
+        echo "ExportOptions.plist:"
+        plutil -p "$EXPORT_OPTIONS"
+
+        # --------------------------------------------------
+        # Export IPA
+        # --------------------------------------------------
+
+        echo "Exporting IPA..."
+
+        xcodebuild -exportArchive \
+          -archivePath "$ARCHIVE_PATH" \
+          -exportPath "$EXPORT_DIR" \
+          -exportOptionsPlist "$EXPORT_OPTIONS" \
+          2>&1 | tee -a "$BUILD_LOG_PATH"
+
+        # --------------------------------------------------
+        # Verify exported IPA
+        # --------------------------------------------------
+
+        IPA_FILES=()
+
+        while IFS= read -r IPA_FILE; do
+          IPA_FILES+=("$IPA_FILE")
+        done < <(find "$EXPORT_DIR" -maxdepth 1 -type f -name "*.ipa" -print)
+
+        if [[ ${#IPA_FILES[@]} -ne 1 ]]; then
+          echo "::error::Expected exactly one exported IPA, found ${#IPA_FILES[@]}."
+          find "$EXPORT_DIR" -maxdepth 2 -type f -print
+          exit 1
+        fi
+
+        IPA_PATH="$OUTPUT_DIR/$IMAGE_TAG.ipa"
+
+        cp "${IPA_FILES[0]}" "$IPA_PATH"
+
+        if [[ ! -s "$IPA_PATH" ]]; then
+          echo "::error::IPA was not generated successfully: $IPA_PATH"
+          exit 1
+        fi
+
+        echo "ipa_path=$IPA_PATH" >> "$GITHUB_OUTPUT"
+
+        echo "IPA generated:"
+        ls -lh "$IPA_PATH"
+
+    # --------------------------------------------------
+    # Restore previous provisioning profile
+    # --------------------------------------------------
+
+    - name: Restore previous provisioning profile
+      if: always()
+      shell: bash
+      env:
+        PROFILE_DEST: ${{ steps.provisioning_profile.outputs.dest }}
+        PROFILE_BACKUP: ${{ steps.provisioning_profile.outputs.backup }}
+        PROFILE_EXISTED: ${{ steps.provisioning_profile.outputs.existed }}
+      run: |
+        set -euo pipefail
+
+        if [[ -z "$PROFILE_DEST" ]]; then
+          exit 0
+        fi
+
+        if [[ "$PROFILE_EXISTED" == "true" && -f "$PROFILE_BACKUP" ]]; then
+          cp "$PROFILE_BACKUP" "$PROFILE_DEST"
+          rm -f "$PROFILE_BACKUP"
+          echo "Restored previously installed provisioning profile."
+        else
+          rm -f "$PROFILE_DEST"
+          echo "Removed provisioning profile installed by this action."
+        fi
+
+    # --------------------------------------------------
+    # Upload IPA artifact
+    # --------------------------------------------------
+
+    - name: Upload iOS IPA
+      id: upload_build
+      if: steps.build_ios.outcome == 'success'
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ steps.env.outputs.image_tag }}
+        path: ${{ steps.build_ios.outputs.ipa_path }}
+        if-no-files-found: error
+        retention-days: 7
+
+    # --------------------------------------------------
+    # Optional runner-local post-build script
+    # --------------------------------------------------
+
+    - name: Run optional post-build IPA script
+      if: steps.upload_build.outcome == 'success'
+      shell: bash
+      env:
+        POST_BUILD_SCRIPT: /Users/Shared/wg-game-hooks/ios/after-build-ipa.sh
+        IPA_PATH: ${{ steps.build_ios.outputs.ipa_path }}
+        BUILD_ENV: ${{ inputs.build_env }}
+        APP_VERSION: ${{ inputs.app_version }}
+        VERSION_CODE: ${{ inputs.version_code }}
+        BUNDLE_IDENTIFIER: ${{ steps.xcode_settings.outputs.bundle_identifier }}
+        IMAGE_TAG: ${{ steps.env.outputs.image_tag }}
+        APP_SN: ${{ steps.app_sn.outputs.value }}
+        SRC_REPO: ${{ github.repository }}
+        SRC_BRANCH: ${{ steps.resolve-branch-head.outputs.branch_name }}
+        SRC_COMMIT_SHA: ${{ steps.resolve-branch-head.outputs.sha }}
+        PLATFORM: ${{ steps.env.outputs.platform }}
+        COCOS_VERSION: ${{ steps.env.outputs.cocos_version }}
+      run: |
+        set -euo pipefail
+
+        if [[ ! -f "$POST_BUILD_SCRIPT" ]]; then
+          echo "Optional post-build script not found. Skipping."
+          exit 0
+        fi
+
+        if [[ ! -x "$POST_BUILD_SCRIPT" ]]; then
+          echo "::error::Post-build script exists but is not executable: $POST_BUILD_SCRIPT"
+          exit 1
+        fi
+
+        if [[ ! -f "$IPA_PATH" ]]; then
+          echo "::error::IPA file not found: $IPA_PATH"
+          exit 1
+        fi
+
+        echo "Running optional post-build script: $POST_BUILD_SCRIPT"
+        "$POST_BUILD_SCRIPT"
+
+    # --------------------------------------------------
+    # Upload remote bundle
+    # --------------------------------------------------
+
+    - name: Upload remote bundle artifact
+      id: upload_bundle
+      if: always() && steps.upload_build.outcome == 'success'
+      uses: gf-game/.github/.github/actions/wg-client/upload-remote-bundle-artifact@2c12deffe1a0c06692c0563cdc5eb59621a69cdf
+      with:
+        artifact_name: ${{ steps.env.outputs.bundle_artifact_name }}
+        remote_bundle_dir: ${{ steps.env.outputs.remote_bundle_dir }}
+        retention-days: 7
+
+    - name: Resolve bundle artifact name output
+      id: bundle_output
+      if: always() && steps.upload_bundle.outcome == 'success'
+      shell: bash
+      env:
+        ARTIFACT_ID: ${{ steps.upload_bundle.outputs.artifact-id }}
+        ARTIFACT_NAME: ${{ steps.env.outputs.bundle_artifact_name }}
+      run: |
+        set -euo pipefail
+
+        if [[ -n "$ARTIFACT_ID" ]]; then
+          echo "bundle_artifact_name=$ARTIFACT_NAME" >> "$GITHUB_OUTPUT"
+        else
+          echo "No bundle files were found; reporting an empty bundle_artifact_name."
+          echo "bundle_artifact_name=" >> "$GITHUB_OUTPUT"
+        fi
