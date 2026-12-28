@@ -32,3 +32,19 @@ parse_repo_url() {
 
     printf '%s' "${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
 }
+
+# Usage: repo_slug=$(slugify_repo_name VAR_NAME)
+# Prints the slug (see slugify) of the repo name in the repository URL in $VAR_NAME
+# (e.g. 'web-client' for https://github.com/<org>/web-client).
+# Fails if parse_repo_url can't parse the URL, or the repo name gives an empty slug.
+slugify_repo_name() {
+    local var_name="$1"
+
+    # parse_repo_url validates the variable name before expanding it.
+    local repo_name
+    repo_name="$(parse_repo_url "${var_name}")" || return 1
+    # Drop the '<org>/' prefix; the org can't contain '/'.
+    repo_name="${repo_name#*/}"
+
+    slugify repo_name
+}
