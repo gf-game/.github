@@ -4,10 +4,11 @@ source "${_repo_lib_dir}/string.sh"
 unset _repo_lib_dir
 
 # Usage: repo=$(parse_repo_url VAR_NAME)
-# Prints '<org>/<repo>' taken from the repository URL in $VAR_NAME (e.g. https://github.com/<org>/<repo>).
+# Prints '<org>/<repo>' taken from the repository in $VAR_NAME, given either as a URL
+# (e.g. https://github.com/<org>/<repo>) or as '<org>/<repo>' itself.
 # Leading/trailing whitespace, one trailing '/' and then one trailing '.git' are ignored.
-# Neither part contains '/', so the caller can split the result with "${repo%%/*}" and "${repo#*/}".
-# Fails if the URL is empty or isn't in the form http(s)://<host>/<org>/<repo>.
+# Neither part contains '/' or ':', so the caller can split the result with "${repo%%/*}" and "${repo#*/}".
+# Fails if the value is empty or isn't in the form http(s)://<host>/<org>/<repo> or <org>/<repo>.
 parse_repo_url() {
     local var_name="$1"
 
@@ -24,18 +25,20 @@ parse_repo_url() {
     repo_url="${repo_url%/}"
     repo_url="${repo_url%.git}"
 
-    local pattern='^https?://[^/]+/([^/]+)/([^/]+)$'
+    # The URL prefix is optional, so a bare '<org>/<repo>' matches too. The parts exclude ':' as well as '/',
+    # so a malformed URL such as 'https:/<repo>' can't pass as the bare form with the org 'https:'.
+    local pattern='^(https?://[^/]+/)?([^/:]+)/([^/:]+)$'
     if [[ ! "${repo_url}" =~ $pattern ]]; then
         echo "::error::parse_repo_url: ${var_name}='${repo_url}' doesn't match the pattern ${pattern}" >&2
         return 1
     fi
 
-    printf '%s' "${BASH_REMATCH[1]}/${BASH_REMATCH[2]}"
+    printf '%s' "${BASH_REMATCH[2]}/${BASH_REMATCH[3]}"
 }
 
 # Usage: repo_slug=$(slugify_repo_name VAR_NAME)
-# Prints the slug (see slugify) of the repo name in the repository URL in $VAR_NAME
-# (e.g. 'web-client' for https://github.com/<org>/web-client).
+# Prints the slug (see slugify) of the repo name in the repository in $VAR_NAME, given in either form
+# parse_repo_url takes (e.g. 'web-client' for https://github.com/<org>/web-client or <org>/web-client).
 # Fails if parse_repo_url can't parse the URL, or the repo name gives an empty slug.
 slugify_repo_name() {
     local var_name="$1"
