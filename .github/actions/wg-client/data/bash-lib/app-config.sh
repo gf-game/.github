@@ -7,7 +7,8 @@ unset _app_config_lib_dir
 # Usage: content=$(make_app_config_content "${app_config}" "${portal_url}" \
 #            "${game_server_url_template}" "${branch_name}" "${env_name}" \
 #            "${bundle_cdn_url_template}" "${bundle_registry_sn}" "${include_bundle_cdn_url}")
-# Prints app_config (which must be a single JSON object) merged with the deployment urls:
+# Prints app_config (which must be a single JSON object) merged with the env name and the deployment urls:
+# - env: env_name with leading/trailing whitespace trimmed
 # - portal_url: portal_url as given
 # - game_server_url: game_server_url_template with '<branch-slug>' and '<env-name>' replaced
 #   by the slugs of branch_name and env_name; each is only slugified when the template holds its placeholder
@@ -15,8 +16,8 @@ unset _app_config_lib_dir
 #   only added (and validated) when include_bundle_cdn_url is 'true'; bundle_registry_sn is only
 #   needed (and then must be non-empty) when the template holds the placeholder
 # include_bundle_cdn_url must be 'true' or 'false'.
-# Fails if app_config isn't a single JSON object, include_bundle_cdn_url isn't 'true' or 'false',
-# a needed branch_name or env_name produces an empty slug, a needed bundle_registry_sn is empty,
+# Fails if app_config isn't a single JSON object, env_name is empty or whitespace-only,
+# include_bundle_cdn_url isn't 'true' or 'false', a needed branch_name or env_name produces an empty slug, a needed bundle_registry_sn is empty,
 # or any of the included urls isn't a valid http(s) url.
 make_app_config_content() {
     local app_config="$1"
@@ -31,6 +32,11 @@ make_app_config_content() {
     local game_server_url="$3"
     local branch_name="$4"
     local env_name="$5"
+
+    # The env name is always stored in the app config, so it must not be empty
+    local env
+    env="$(trim_non_empty env_name)" || return 1
+
     if [[ "${game_server_url}" == *'<branch-slug>'* ]]; then
         local branch_slug
         branch_slug="$(slugify branch_name)" || return 1
@@ -65,14 +71,15 @@ make_app_config_content() {
         bundle_cdn_url="$(validate_http_url bundle_cdn_url)" || return 1
     fi
 
-    # Merge the urls into the app config
+    # Merge the env name and the urls into the app config
     printf '%s' "${app_config}" \
       | jq \
+          --arg env "${env}" \
           --arg portal_url "${portal_url}" \
           --arg game_server_url "${game_server_url}" \
           --arg bundle_cdn_url "${bundle_cdn_url}" \
           --argjson include_bundle_cdn_url "${include_bundle_cdn_url}" \
-          '. + {portal_url: $portal_url, game_server_url: $game_server_url}
+          '. + {env: $env, portal_url: $portal_url, game_server_url: $game_server_url}
              + (if $include_bundle_cdn_url then {bundle_cdn_url: $bundle_cdn_url} else {} end)' \
       || return 1
 }
