@@ -128,7 +128,7 @@ runs:
         env_slug: ${{ inputs.env_slug }}
 
     - name: Deploy app config
-      uses: gf-game/.github/.github/actions/wg-client/data/app-config/deploy-self-hosted@1c1c627cc0b33fce8a57375bbddc28c34e5fa903
+      uses: gf-game/.github/.github/actions/wg-client/data/app-config/deploy-self-hosted@bfe163f22d21d971ffd95e24d932c5f90bc51e40
       with:
         app_config: ${{ inputs.app_config }}
         app_config_link_root: ${{ inputs.app_config_link_root }}
