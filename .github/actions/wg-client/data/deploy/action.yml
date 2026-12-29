@@ -1,0 +1,281 @@
+name: Deploy wg client data
+description: Deploy a wg client's (web, Android or iOS) bundles and app config
+
+inputs:
+  bundle_cdn_url:
+    description: URL template of the bundle CDN to add to the app config
+    required: true
+  bundle_gcs_bucket:
+    description: Name of the GCS bucket to upload the bundles into (without the gs:// scheme)
+    required: true
+  bundle_root:
+    description: Root directory on the self-hosted machine where bundles should go to
+    required: true
+  bundle_link_root:
+    description: Root directory on the self-hosted machine where bundle links should go to
+    required: true
+  bundle_artifact_name:
+    description: The name of bundle artifact file
+    required: true
+  app_config:
+    description: The content of the app config, a JSON object the env name and deployment urls are added to
+    required: true
+  app_config_gcs_bucket:
+    description: Name of the GCS bucket to upload the app config into (without the gs:// scheme)
+    required: true
+  app_config_url:
+    description: URL of the app-config service
+    required: true
+  app_config_root:
+    description: Root directory on the self-hosted machine to hold app configs
+    required: true
+  app_config_link_root:
+    description: Root directory on the self-hosted machine to hold app config links
+    required: true
+  portal_url:
+    description: URL of the portal to add to the app config
+    required: true
+  game_server_url:
+    description: URL template of the game server to add to the app config, with optional '<branch-slug>' and '<env-name>' placeholders
+    required: true
+  gcp_workload_identity_provider:
+    description: Full resource name of the Workload Identity Federation provider
+    required: true
+  gcp_service_account:
+    description: Email of the deployer service account to impersonate
+    required: true
+  env_name:
+    description: Name of the environment being deployed into, as hashed into the bundle registry SN
+    required: true
+  src_repo:
+    description: Repository (owner/name) the app is built from, as hashed into the app SN
+    required: true
+  src_branch:
+    description: Bare name of the branch the app is built from, as hashed into the app SN
+    required: true
+  cocos_version:
+    description: Cocos Creator version used to build the app, as hashed into the app SN
+    required: true
+  target_platform:
+    description: Build platform of the app, as hashed into the app SN
+    required: true
+  app_version:
+    description: Application version, as hashed into the app SN
+    required: true
+  app_sn:
+    description: App SN, as computed from src_repo, src_branch, cocos_version, target_platform and app_version
+    required: true
+
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve data deployment type
+      id: meta
+      shell: bash
+      env:
+        BUNDLE_CDN_URL: ${{ inputs.bundle_cdn_url }}
+        BUNDLE_ARTIFACT_NAME: ${{ inputs.bundle_artifact_name }}
+        APP_CONFIG_URL: ${{ inputs.app_config_url }}
+        GCS_DOMAIN: storage.googleapis.com
+        SELF_HOSTED_BUNDLE_DOMAIN: bundle.wg.op.godsflame.com
+        SELF_HOSTED_APP_CONFIG_DOMAIN: config.app.op.godsflame.com        
+        GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ inputs.gcp_workload_identity_provider }}
+        GCP_SERVICE_ACCOUNT: ${{ inputs.gcp_service_account }}
+        APP_SN: ${{ inputs.app_sn }}
+        ENV_NAME: ${{ inputs.env_name }}
+        SRC_REPO: ${{ inputs.src_repo }}
+        SRC_BRANCH: ${{ inputs.src_branch }}
+        BUNDLE_GCS_BUCKET: ${{ inputs.bundle_gcs_bucket }}
+        APP_CONFIG_GCS_BUCKET: ${{ inputs.app_config_gcs_bucket }}
+        PATH_LIB: ${{ github.action_path }}/../../../util/bash-libs/path.sh
+        STRING_LIB: ${{ github.action_path }}/../../../util/bash-libs/string.sh
+        REPO_LIB: ${{ github.action_path }}/../../../util/bash-libs/repo.sh
+        GCS_LIB: ${{ github.action_path }}/../../../util/bash-libs/gcs.sh
+        BUNDLE_LIB: ${{ github.action_path }}/../bash-lib/bundle.sh
+      run: |
+        set -euo pipefail
+        source "${PATH_LIB}"
+        source "${STRING_LIB}"
+        source "${REPO_LIB}"
+        source "${GCS_LIB}"
+        source "${BUNDLE_LIB}"
+
+        # Leading/trailing whitespace is dropped from the values passed on to the deploy steps
+        APP_CONFIG_URL=$(trim_non_empty APP_CONFIG_URL)
+        APP_SN=$(trim_non_empty APP_SN)
+
+        if [ -z "${BUNDLE_ARTIFACT_NAME}" ]; then
+          bundle_deploy_type=none
+          # Not added to the app config, so not passed on
+          BUNDLE_CDN_URL=""
+        else
+          BUNDLE_CDN_URL=$(trim_non_empty BUNDLE_CDN_URL)
+          bundle_host=$(get_url_host BUNDLE_CDN_URL)
+          case "${bundle_host}" in
+            "${GCS_DOMAIN}") bundle_deploy_type=gcs ;;
+            "${SELF_HOSTED_BUNDLE_DOMAIN}") bundle_deploy_type=self-hosted ;;
+            *)
+              echo "::error::Unsupported bundle CDN domain '${bundle_host}' (BUNDLE_CDN_URL='${BUNDLE_CDN_URL}')" >&2
+              exit 1
+              ;;
+          esac
+        fi
+
+        app_config_host=$(get_url_host APP_CONFIG_URL)
+        case "${app_config_host}" in
+          "${GCS_DOMAIN}") app_config_deploy_type=gcs ;;
+          "${SELF_HOSTED_APP_CONFIG_DOMAIN}") app_config_deploy_type=self-hosted ;;
+          *)
+            echo "::error::Unsupported app config domain '${app_config_host}' (APP_CONFIG_URL='${APP_CONFIG_URL}')" >&2
+            exit 1
+            ;;
+        esac
+
+        # Fail early rather than in the Google Cloud auth step
+        if [ "${bundle_deploy_type}" = gcs ] || [ "${app_config_deploy_type}" = gcs ]; then
+          for var_name in GCP_WORKLOAD_IDENTITY_PROVIDER GCP_SERVICE_ACCOUNT; do
+            if [ -z "${!var_name}" ]; then
+              echo "::error::${var_name} is not set, but is required to deploy to GCS" >&2
+              exit 1
+            fi
+          done
+        fi
+
+        # The bundles and the app config are uploaded into the bucket inputs, but clients find them
+        # through the urls, so the two must name the same bucket. A bucket that isn't deployed into isn't passed on.
+        if [ "${bundle_deploy_type}" = gcs ]; then
+          BUNDLE_GCS_BUCKET=$(trim_non_empty BUNDLE_GCS_BUCKET)
+          check_gcs_bucket_in_url BUNDLE_GCS_BUCKET BUNDLE_CDN_URL
+        else
+          BUNDLE_GCS_BUCKET=""
+        fi
+        if [ "${app_config_deploy_type}" = gcs ]; then
+          APP_CONFIG_GCS_BUCKET=$(trim_non_empty APP_CONFIG_GCS_BUCKET)
+          check_gcs_bucket_in_url APP_CONFIG_GCS_BUCKET APP_CONFIG_URL
+        else
+          APP_CONFIG_GCS_BUCKET=""
+        fi
+
+        # Self-hosted deployments write into the runner's filesystem, which on a GitHub-hosted runner
+        # is thrown away when the job ends
+        if [ "${bundle_deploy_type}" = self-hosted ] || [ "${app_config_deploy_type}" = self-hosted ]; then
+          if [ "${RUNNER_ENVIRONMENT:-}" != self-hosted ]; then
+            echo "::error::Deploying to the self-hosted machine needs a self-hosted runner," \
+              "but this job runs on a '${RUNNER_ENVIRONMENT:-unknown}' runner" >&2
+            exit 1
+          fi
+        fi
+
+        # Compute the SN of the bundle registry
+        ENV_NAME=$(trim_non_empty ENV_NAME)
+        bundle_registry_sn=$(compute_bundle_registry_sn "${APP_SN}" "${ENV_NAME}")
+
+        # Slugify the repo name, the branch name and the env name
+        repo_slug=$(slugify_repo_name SRC_REPO)
+        branch_slug=$(slugify SRC_BRANCH)
+        env_slug=$(slugify ENV_NAME)
+
+        # Each output is written as one 'name=value' line, so a value holding a newline would corrupt the rest
+        for var_name in BUNDLE_CDN_URL APP_SN; do
+          if [[ "${!var_name}" == *$'\n'* ]]; then
+            echo "::error::${var_name} contains a newline" >&2
+            exit 1
+          fi
+        done
+
+        echo "Bundle deployment type: ${bundle_deploy_type}"
+        echo "App config deployment type: ${app_config_deploy_type}"
+        echo "Bundle registry SN: ${bundle_registry_sn}"
+        {
+          echo "bundle_deploy_type=${bundle_deploy_type}"
+          echo "app_config_deploy_type=${app_config_deploy_type}"
+          echo "bundle_registry_sn=${bundle_registry_sn}"
+          echo "bundle_cdn_url=${BUNDLE_CDN_URL}"
+          echo "bundle_gcs_bucket=${BUNDLE_GCS_BUCKET}"
+          echo "app_config_gcs_bucket=${APP_CONFIG_GCS_BUCKET}"
+          echo "app_sn=${APP_SN}"
+          echo "repo_slug=${repo_slug}"
+          echo "branch_slug=${branch_slug}"
+          echo "env_slug=${env_slug}"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Authenticate to Google Cloud
+      if: steps.meta.outputs.bundle_deploy_type == 'gcs' || steps.meta.outputs.app_config_deploy_type == 'gcs'
+      uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+      with:
+        workload_identity_provider: ${{ inputs.gcp_workload_identity_provider }}
+        service_account: ${{ inputs.gcp_service_account }}
+
+    - name: Set up gcloud
+      if: steps.meta.outputs.bundle_deploy_type == 'gcs' || steps.meta.outputs.app_config_deploy_type == 'gcs'
+      uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+
+    - name: Deploy bundles to GCS
+      if: steps.meta.outputs.bundle_deploy_type == 'gcs'
+      uses: gf-game/.github/.github/actions/wg-client/data/bundle/deploy-gcs@7f125cf58d728921737ade5368e36c7e99751937
+      with:
+        bucket: ${{ steps.meta.outputs.bundle_gcs_bucket }}
+        bundle_registry_sn: ${{ steps.meta.outputs.bundle_registry_sn }}
+        bundle_artifact_name: ${{ inputs.bundle_artifact_name }}
+        repository: ${{ inputs.src_repo }}
+        branch: ${{ inputs.src_branch }}
+        cocos_version: ${{ inputs.cocos_version }}
+        platform: ${{ inputs.target_platform }}
+        app_version: ${{ inputs.app_version }}
+        env: ${{ inputs.env_name }}
+
+    - name: Deploy bundles to self-hosted machine
+      if: steps.meta.outputs.bundle_deploy_type == 'self-hosted'
+      uses: gf-game/.github/.github/actions/wg-client/data/bundle/deploy-self-hosted@7f125cf58d728921737ade5368e36c7e99751937
+      with:
+        bundle_registry_sn: ${{ steps.meta.outputs.bundle_registry_sn }}
+        bundle_root: ${{ inputs.bundle_root }}
+        bundle_link_root: ${{ inputs.bundle_link_root }}
+        bundle_artifact_name: ${{ inputs.bundle_artifact_name }}
+        repo_slug: ${{ steps.meta.outputs.repo_slug }}
+        branch_slug: ${{ steps.meta.outputs.branch_slug }}
+        cocos_version: ${{ inputs.cocos_version }}
+        platform: ${{ inputs.target_platform }}
+        app_version: ${{ inputs.app_version }}
+        env_slug: ${{ steps.meta.outputs.env_slug }}
+
+    # The app config goes last: it points clients at the bundles, so they must all be there by the time it's live
+    - name: Deploy app config to GCS
+      if: steps.meta.outputs.app_config_deploy_type == 'gcs'
+      uses: gf-game/.github/.github/actions/wg-client/data/app-config/deploy-gcs@7f125cf58d728921737ade5368e36c7e99751937
+      with:
+        app_config: ${{ inputs.app_config }}
+        bucket: ${{ steps.meta.outputs.app_config_gcs_bucket }}
+        app_sn: ${{ steps.meta.outputs.app_sn }}
+        repository: ${{ inputs.src_repo }}
+        branch: ${{ inputs.src_branch }}
+        cocos_version: ${{ inputs.cocos_version }}
+        platform: ${{ inputs.target_platform }}
+        app_version: ${{ inputs.app_version }}
+        portal_url: ${{ inputs.portal_url }}
+        game_server_url: ${{ inputs.game_server_url }}
+        include_bundle_cdn_url: ${{ steps.meta.outputs.bundle_deploy_type != 'none' }}
+        bundle_cdn_url: ${{ steps.meta.outputs.bundle_cdn_url }}
+        bundle_registry_sn: ${{ steps.meta.outputs.bundle_registry_sn }}
+        env: ${{ inputs.env_name }}
+
+    - name: Deploy app config to self-hosted machine
+      if: steps.meta.outputs.app_config_deploy_type == 'self-hosted'
+      uses: gf-game/.github/.github/actions/wg-client/data/app-config/deploy-self-hosted@7f125cf58d728921737ade5368e36c7e99751937
+      with:
+        app_config: ${{ inputs.app_config }}
+        app_config_link_root: ${{ inputs.app_config_link_root }}
+        app_config_root: ${{ inputs.app_config_root }}
+        app_sn: ${{ steps.meta.outputs.app_sn }}
+        portal_url: ${{ inputs.portal_url }}
+        game_server_url: ${{ inputs.game_server_url }}
+        bundle_cdn_url: ${{ steps.meta.outputs.bundle_cdn_url }}
+        include_bundle_cdn_url: ${{ steps.meta.outputs.bundle_deploy_type != 'none' }}
+        bundle_registry_sn: ${{ steps.meta.outputs.bundle_registry_sn }}
+        repo_slug: ${{ steps.meta.outputs.repo_slug }}
+        branch: ${{ inputs.src_branch }}
+        env: ${{ inputs.env_name }}
+        cocos_version: ${{ inputs.cocos_version }}
+        platform: ${{ inputs.target_platform }}
+        app_version: ${{ inputs.app_version }}
