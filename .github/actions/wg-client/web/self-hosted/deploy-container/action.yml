@@ -2,34 +2,101 @@ name: Deploy web client container on self-hosted server
 description: Pull and start the web client container with Docker Compose
 
 inputs:
-  project_name:
-    description: Docker Compose project name for this env/branch deployment
+  env_name:
+    description: Name of the environment the container belongs to; the Docker Compose project name uses its slug
+    required: true
+  src_repo:
+    description: Source repository (<owner>/<repo> or its url) the container's image is built from; the Docker Compose project name uses the slug of <repo>
+    required: true
+  src_branch:
+    description: Name of the source branch the container's image is built from; the Docker Compose project name uses its slug
     required: true
   compose_file:
     description: Path to the docker-compose.yml file to deploy
     required: true
-  dot_env_file:
+  env_file:
     description: Path to the .env used by docker compose
     required: true
+  deploy_file_dir:
+    description: Directory on the deploy host holding this env/branch pair's deployment files; the assigned host port is recorded in its 'host_port' file. Must already exist and be writable
+    required: true
+
+outputs:
+  host_port:
+    description: Host port assigned to the web client container's port 80
+    value: ${{ steps.ports.outputs.host_port }}
 
 runs:
   using: composite
   steps:
     - name: Deploy with Docker Compose
+      id: deploy
       shell: bash
       env:
-        PROJECT_NAME: ${{ inputs.project_name }}
+        ENV_NAME: ${{ inputs.env_name }}
+        SRC_REPO: ${{ inputs.src_repo }}
+        SRC_BRANCH: ${{ inputs.src_branch }}
         COMPOSE_FILE: ${{ inputs.compose_file }}
-        DOT_ENV_FILE: ${{ inputs.dot_env_file }}
+        ENV_FILE: ${{ inputs.env_file }}
+        DEPLOY_FILE_DIR: ${{ inputs.deploy_file_dir }}
+        STRING_LIB: ${{ github.action_path }}/../../../../util/bash-libs/string.sh
+        PATH_LIB: ${{ github.action_path }}/../../../../util/bash-libs/path.sh
+        REPO_LIB: ${{ github.action_path }}/../../../../util/bash-libs/repo.sh
+        DOCKER_COMPOSE_LIB: ${{ github.action_path }}/../../bash-lib/docker-compose.sh
       run: |
+        source "${STRING_LIB}"
+        source "${PATH_LIB}"
+        source "${REPO_LIB}"
+        source "${DOCKER_COMPOSE_LIB}"
+
+        # Compute name of the docker compose project, the same way self-hosted/resolve-metadata does
+        repo_slug="$(slugify_repo_name SRC_REPO)"
+        env_slug="$(slugify ENV_NAME)"
+        branch_slug="$(slugify SRC_BRANCH)"
+        project_name="$(get_project_name "${repo_slug}" "${env_slug}" "${branch_slug}")"
+        echo "project_name=${project_name}" >> "$GITHUB_OUTPUT"
+        echo "branch_slug=${branch_slug}" >> "$GITHUB_OUTPUT"
+
+        # Validate the directory for the deployment files before deploying, so bad input fails fast
+        deploy_file_dir="$(validate_abs_path DEPLOY_FILE_DIR)"
+        # The port is recorded there once the containers are up, so make sure it can be before starting them.
+        # Not created here: a missing directory means deploy_file_dir doesn't match the one the deployment
+        # files were prepared in, and the deployment state would end up somewhere else.
+        if [ ! -d "${deploy_file_dir}" ] || [ ! -w "${deploy_file_dir}" ]; then
+          echo "::error::Deploy file directory '${deploy_file_dir}' doesn't exist or isn't writable; check deploy_file_dir matches the one the deployment files were prepared in" >&2
+          exit 1
+        fi
+        echo "deploy_file_dir=${deploy_file_dir}" >> "$GITHUB_OUTPUT"
+
         docker compose \
-          --project-name "${PROJECT_NAME}" \
-          --env-file "${DOT_ENV_FILE}" \
+          --project-name "${project_name}" \
+          --env-file "${ENV_FILE}" \
           -f "${COMPOSE_FILE}" \
           pull
 
         docker compose \
-          --project-name "${PROJECT_NAME}" \
-          --env-file "${DOT_ENV_FILE}" \
+          --project-name "${project_name}" \
+          --env-file "${ENV_FILE}" \
           -f "${COMPOSE_FILE}" \
           up -d --remove-orphans
+
+    - name: Record assigned host port
+      id: ports
+      shell: bash
+      env:
+        DEPLOY_FILE_DIR: ${{ steps.deploy.outputs.deploy_file_dir }}
+        PROJECT_NAME: ${{ steps.deploy.outputs.project_name }}
+        COMPOSE_FILE: ${{ inputs.compose_file }}
+        ENV_FILE: ${{ inputs.env_file }}
+        BRANCH_SLUG: ${{ steps.deploy.outputs.branch_slug }}
+        ENV_NAME: ${{ inputs.env_name }}
+      run: |
+        host_port="$(docker compose \
+          --project-name "${PROJECT_NAME}" \
+          --env-file "${ENV_FILE}" \
+          -f "${COMPOSE_FILE}" \
+          port client 80 | cut -d: -f2)"
+
+        echo "${host_port}" > "${DEPLOY_FILE_DIR}/host_port"
+        echo "host_port=${host_port}" >> "$GITHUB_OUTPUT"
+        echo "Branch \`${BRANCH_SLUG}\` (\`${ENV_NAME}\`) is reachable on host port \`${host_port}\`" >> "$GITHUB_STEP_SUMMARY"
