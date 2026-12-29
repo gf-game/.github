@@ -1,5 +1,5 @@
-name: Deploy web client data
-description: Deploy the web client bundles and app config
+name: Deploy wg client data
+description: Deploy a wg client's (web, Android or iOS) bundles and app config
 
 inputs:
   bundle_cdn_url:
