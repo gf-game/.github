@@ -72,7 +72,7 @@ jobs:
           deploy_file_dir: ${{ steps.metadata.outputs.deploy_file_dir }}
 
       - name: Deploy
-        uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/deploy@9023db5c92d07e3998ea92feb167fe85e23e570f
+        uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/deploy@79d7e54f28e1d1fd22590caf2711bf4b7c9fb11b
         with:
           project_name: ${{ steps.metadata.outputs.project_name }}
           compose_file: ${{ steps.files.outputs.compose_file }}
