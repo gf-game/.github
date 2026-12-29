@@ -137,3 +137,85 @@ validate_http_url() {
 
     printf '%s' "${url}"
 }
+
+# Usage: host=$(get_url_host VAR_NAME)
+# Prints the lowercased host of the http(s) url (or url template) in $VAR_NAME, i.e. what sits between
+# '://' and the first '/', '?' or '#', without any port. Leading/trailing whitespace is ignored.
+# Only the scheme is checked, so a template holding placeholders such as '<bundle-registry-sn>' is accepted.
+# Fails unless the url starts with http:// or https:// (case-insensitive) and has a non-empty host.
+get_url_host() {
+    local var_name="$1"
+
+    # Guard the indirect expansion below: an invalid name is a fatal expansion error
+    # that exits the whole (non-interactive) shell instead of returning non-zero.
+    local name_pattern='^[A-Za-z_][A-Za-z0-9_]*$'
+    if [[ ! "${var_name}" =~ $name_pattern ]]; then
+        echo "::error::get_url_host: '${var_name}' is not a valid variable name (pass the name, not the value)" >&2
+        return 1
+    fi
+
+    local url="${!var_name:-}"
+    # Trim leading, then trailing whitespace.
+    url="${url#"${url%%[![:space:]]*}"}"
+    url="${url%"${url##*[![:space:]]}"}"
+
+    local scheme_pattern='^[Hh][Tt][Tt][Pp][Ss]?://'
+    if [[ ! "${url}" =~ $scheme_pattern ]]; then
+        echo "::error::get_url_host: ${var_name}='${url}' is not an http(s) url" >&2
+        return 1
+    fi
+
+    local host="${url#*://}"
+    host="${host%%[/?#]*}"
+    host="${host%:*}"
+    if [ -z "${host}" ]; then
+        echo "::error::get_url_host: ${var_name}='${url}' has no host" >&2
+        return 1
+    fi
+
+    printf '%s' "${host,,}"
+}
+
+# Usage: segment=$(get_url_first_path_segment VAR_NAME)
+# Prints the first segment of the path of the http(s) url (or url template) in $VAR_NAME, i.e. what sits
+# between the first '/' after the host and the next '/', '?' or '#' (e.g. 'b' for https://a.com/b/c).
+# Leading/trailing whitespace is ignored. Only the scheme is checked, as in get_url_host.
+# Fails unless the url starts with http:// or https:// (case-insensitive) and its path has a non-empty first segment.
+get_url_first_path_segment() {
+    local var_name="$1"
+
+    # Guard the indirect expansion below: an invalid name is a fatal expansion error
+    # that exits the whole (non-interactive) shell instead of returning non-zero.
+    local name_pattern='^[A-Za-z_][A-Za-z0-9_]*$'
+    if [[ ! "${var_name}" =~ $name_pattern ]]; then
+        echo "::error::get_url_first_path_segment: '${var_name}' is not a valid variable name (pass the name, not the value)" >&2
+        return 1
+    fi
+
+    local url="${!var_name:-}"
+    # Trim leading, then trailing whitespace.
+    url="${url#"${url%%[![:space:]]*}"}"
+    url="${url%"${url##*[![:space:]]}"}"
+
+    local scheme_pattern='^[Hh][Tt][Tt][Pp][Ss]?://'
+    if [[ ! "${url}" =~ $scheme_pattern ]]; then
+        echo "::error::get_url_first_path_segment: ${var_name}='${url}' is not an http(s) url" >&2
+        return 1
+    fi
+
+    # Drop the scheme and the authority; a '?' or '#' before the first '/' means there's no path
+    local rest="${url#*://}"
+    local authority="${rest%%[/?#]*}"
+    rest="${rest#"${authority}"}"
+    local segment=""
+    if [[ "${rest}" == /* ]]; then
+        segment="${rest#/}"
+        segment="${segment%%[/?#]*}"
+    fi
+    if [ -z "${segment}" ]; then
+        echo "::error::get_url_first_path_segment: ${var_name}='${url}' has no path segment" >&2
+        return 1
+    fi
+
+    printf '%s' "${segment}"
+}
