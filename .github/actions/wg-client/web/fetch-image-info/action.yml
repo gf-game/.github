@@ -1,0 +1,120 @@
+name: Fetch Web Client Image Info
+description: |
+  Fetch the info of the given web wg-client docker image from its image labels.
+  Fails if any of the labels is missing, empty or whitespace-only. Outputs are trimmed.
+  The caller must log in to the image's registry before using this action, as it pulls the image.
+
+inputs:
+  image_tag:
+    description: Fully qualified tag of the web wg-client docker image
+    required: true
+
+outputs:
+  src_repo:
+    description: Source repo of the image (label 'org.opencontainers.image.source')
+    value: ${{ steps.validate.outputs.src_repo }}
+  src_branch:
+    description: Source branch of the image (label 'org.opencontainers.image.ref.name')
+    value: ${{ steps.validate.outputs.src_branch }}
+  app_version:
+    description: App version of the image (label 'app.version')
+    value: ${{ steps.validate.outputs.app_version }}
+  app_sn:
+    description: App SN of the image (label 'app.sn')
+    value: ${{ steps.validate.outputs.app_sn }}
+  target_platform:
+    description: Target platform of the image (label 'build.platform')
+    value: ${{ steps.validate.outputs.target_platform }}
+  cocos_version:
+    description: Cocos Creator version of the image (label 'build.cocos_version')
+    value: ${{ steps.validate.outputs.cocos_version }}
+
+runs:
+  using: composite
+  steps:
+    - name: Fetch source repo from image label
+      id: src_repo
+      uses: gf-game/.github/.github/actions/docker/fetch-image-label-value@754023ba96851427375d6bfff07ebd6394e772b1
+      with:
+        image_tag: ${{ inputs.image_tag }}
+        label: org.opencontainers.image.source
+
+    - name: Fetch source branch from image label
+      id: src_branch
+      uses: gf-game/.github/.github/actions/docker/fetch-image-label-value@754023ba96851427375d6bfff07ebd6394e772b1
+      with:
+        image_tag: ${{ inputs.image_tag }}
+        label: org.opencontainers.image.ref.name
+
+    - name: Fetch app version from image label
+      id: app_version
+      uses: gf-game/.github/.github/actions/docker/fetch-image-label-value@754023ba96851427375d6bfff07ebd6394e772b1
+      with:
+        image_tag: ${{ inputs.image_tag }}
+        label: app.version
+
+    - name: Fetch app SN from image label
+      id: app_sn
+      uses: gf-game/.github/.github/actions/docker/fetch-image-label-value@754023ba96851427375d6bfff07ebd6394e772b1
+      with:
+        image_tag: ${{ inputs.image_tag }}
+        label: app.sn
+
+    - name: Fetch target platform from image label
+      id: target_platform
+      uses: gf-game/.github/.github/actions/docker/fetch-image-label-value@754023ba96851427375d6bfff07ebd6394e772b1
+      with:
+        image_tag: ${{ inputs.image_tag }}
+        label: build.platform
+
+    - name: Fetch cocos creator version from image label
+      id: cocos_version
+      uses: gf-game/.github/.github/actions/docker/fetch-image-label-value@754023ba96851427375d6bfff07ebd6394e772b1
+      with:
+        image_tag: ${{ inputs.image_tag }}
+        label: build.cocos_version
+
+    - name: Validate the label values
+      id: validate
+      shell: bash
+      env:
+        IMAGE_TAG: ${{ inputs.image_tag }}
+        src_repo: ${{ steps.src_repo.outputs.value }}
+        src_branch: ${{ steps.src_branch.outputs.value }}
+        app_version: ${{ steps.app_version.outputs.value }}
+        app_sn: ${{ steps.app_sn.outputs.value }}
+        target_platform: ${{ steps.target_platform.outputs.value }}
+        cocos_version: ${{ steps.cocos_version.outputs.value }}
+        STRING_LIB: ${{ github.action_path }}/../../../util/bash-libs/string.sh
+      run: |
+        source "$STRING_LIB"
+
+        # Check every label before failing, so a single run reports all the missing ones.
+        # Each entry is '<output name>:<label name>'.
+        failed=0
+        for entry in \
+          src_repo:org.opencontainers.image.source \
+          src_branch:org.opencontainers.image.ref.name \
+          app_version:app.version \
+          app_sn:app.sn \
+          target_platform:build.platform \
+          cocos_version:build.cocos_version
+        do
+          name="${entry%%:*}"
+          label="${entry#*:}"
+          # Report the error ourselves, so it names the label rather than only the output
+          if ! value=$(trim_non_empty "${name}" 2>/dev/null); then
+            echo "::error::Label '${label}' (output '${name}') of image '${IMAGE_TAG}' is missing, empty or whitespace-only"
+            failed=1
+          else
+            {
+              echo "${name}<<EOF"
+              echo "${value}"
+              echo "EOF"
+            } >> "$GITHUB_OUTPUT"
+          fi
+        done
+
+        if [ "${failed}" -ne 0 ]; then
+          exit 1
+        fi
