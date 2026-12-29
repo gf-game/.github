@@ -5,37 +5,65 @@ inputs:
   image_tag:
     description: Fully qualified image tag
     required: true
-  deploy_file_dir:
-    description: Directory on the deploy host holding this env/branch pair's deployment state
+  deploy_file_root:
+    description: Directory on the deploy host under which all the deployment files of the current repo are kept; the files of this env/branch pair go in <deploy_file_root>/<env_slug>/<branch_slug>
+    required: true
+  env_name:
+    description: Name of the target deployment environment; the deployment file directory uses its slug
+    required: true
+  src_branch:
+    description: Name of the source branch the image is built from; the deployment file directory uses its slug
     required: true
 
 outputs:
+  deploy_file_dir:
+    description: Directory on the deploy host holding this env/branch pair's deployment files
+    value: ${{ steps.dir.outputs.deploy_file_dir }}
   compose_file:
     description: Path to the extracted docker-compose.yml file
     value: ${{ steps.compose.outputs.file }}
   env_file:
     description: Path to the .env file
-    value: ${{ steps.env.outputs.file }}    
+    value: ${{ steps.env.outputs.file }}
 
 runs:
   using: composite
   steps:
+    - name: Resolve deployment file directory
+      id: dir
+      shell: bash
+      env:
+        DEPLOY_FILE_ROOT: ${{ inputs.deploy_file_root }}
+        ENV_NAME: ${{ inputs.env_name }}
+        SRC_BRANCH: ${{ inputs.src_branch }}
+        STRING_LIB: ${{ github.action_path }}/../../../../util/bash-libs/string.sh
+        DEPLOYMENT_LIB: ${{ github.action_path }}/../../../../util/bash-libs/deployment.sh
+      run: |
+        source "${STRING_LIB}"
+        source "${DEPLOYMENT_LIB}"
+
+        env_slug="$(slugify ENV_NAME)"
+        branch_slug="$(slugify SRC_BRANCH)"
+        deploy_file_dir="$(get_deploy_file_dir "${DEPLOY_FILE_ROOT}" "${env_slug}" "${branch_slug}")"
+
+        mkdir -p "${deploy_file_dir}"
+        echo "deploy_file_dir=${deploy_file_dir}" >> "$GITHUB_OUTPUT"
+
     - name: Extract docker-compose.yml from the image
       id: compose
       uses: gf-game/.github/.github/actions/docker/extract-image-file@8fe7900c10206ef3b9b56164d8ca35600c0696b7
       with:
         src_image: ${{ inputs.image_tag }}
         src_file_path: /docker-compose.yml
-        dest_dir: ${{ inputs.deploy_file_dir }}
+        dest_dir: ${{ steps.dir.outputs.deploy_file_dir }}
 
     - name: Write env file
       id: env
       shell: bash
       env:
-        IMAGE_TAG: ${{ inputs.image_tag }}      
-        DEPLOY_FILE_DIR: ${{ inputs.deploy_file_dir }}
+        IMAGE_TAG: ${{ inputs.image_tag }}
+        DEPLOY_FILE_DIR: ${{ steps.dir.outputs.deploy_file_dir }}
       run: |
-        mkdir -p "${DEPLOY_FILE_DIR}"
         env_file="${DEPLOY_FILE_DIR}/.env"
         echo "IMAGE=${IMAGE_TAG}" > "$env_file"
         echo "file=$env_file" >> "$GITHUB_OUTPUT"
