@@ -16,7 +16,8 @@ inputs:
     description: The name of bundle artifact file
     required: true
   repository:
-    description: Repository (owner/name) the app is built from, as hashed into the app SN
+    description: >-
+      Repository the app is built from, as a URL or '<owner>/<repo>'; its '<owner>/<repo>' form is hashed into the app SN
     required: true
   branch:
     description: Bare name of the branch the app is built from, as hashed into the app SN
@@ -57,11 +58,13 @@ runs:
         GCS_LIB: ${{ github.action_path }}/../../../../util/bash-libs/gcs.sh
         APP_SN_LIB: ${{ github.action_path }}/../../../../util/bash-libs/app-sn.sh
         BUNDLE_LIB: ${{ github.action_path }}/../../bash-lib/bundle.sh
+        REPO_LIB: ${{ github.action_path }}/../../../../util/bash-libs/repo.sh
       run: |
         set -euo pipefail
         source "${GCS_LIB}"
         source "${APP_SN_LIB}"
         source "${BUNDLE_LIB}"
+        source "${REPO_LIB}"
 
         validate_gcs_bucket BUCKET
         if [ -z "${ENV_NAME}" ]; then
@@ -69,10 +72,13 @@ runs:
           exit 1
         fi
 
+        # Normalize the repository (a URL or '<owner>/<repo>') to '<owner>/<repo>'
+        repository="$(parse_repo_url REPOSITORY)"
+
         # The bundle registry SN must be made of the components that become the objects' metadata, so
         # the two always agree. It is a sha256 hex digest, so once verified it is used as the folder
         # name as-is.
-        app_sn="$(compute_app_sn "${REPOSITORY}" "${BRANCH}" "${COCOS_VERSION}" "${PLATFORM}" "${APP_VERSION}")"
+        app_sn="$(compute_app_sn "${repository}" "${BRANCH}" "${COCOS_VERSION}" "${PLATFORM}" "${APP_VERSION}")"
         expected_registry_sn="$(compute_bundle_registry_sn "${app_sn}" "${ENV_NAME}")"
         if [ "${BUNDLE_REGISTRY_SN}" != "${expected_registry_sn}" ]; then
           echo "::error::bundle_registry_sn '${BUNDLE_REGISTRY_SN}' does not match the SN" \
@@ -88,7 +94,7 @@ runs:
         # using gcloud's '^DELIM^' syntax (see 'gcloud topic escaping'); no value may contain one.
         custom_metadata=$'^\n^'
         for pair in \
-          "repo=${REPOSITORY}" \
+          "repo=${repository}" \
           "branch=${BRANCH}" \
           "cocos=${COCOS_VERSION}" \
           "platform=${PLATFORM}" \
