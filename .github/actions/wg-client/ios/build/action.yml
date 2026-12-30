@@ -38,6 +38,16 @@ inputs:
     description: Password used to unlock the existing macOS login keychain
     required: true
 
+  adhoc_profile:
+    description: Ad Hoc provisioning profile filename
+    required: false
+    default: ios-adhoc.mobileprovision
+
+  app_store_profile:
+    description: App Store provisioning profile filename
+    required: false
+    default: ios-app-store.mobileprovision
+
 outputs:
   # Kept for backward compatibility. This is the IPA artifact name, not a Docker image tag.
   image_tag:
@@ -267,17 +277,19 @@ runs:
       env:
         BUILD_ENV: ${{ inputs.build_env }}
         PROJECT_PATH: ${{ steps.env.outputs.project_path }}
+        ADHOC_PROFILE: ${{ inputs.adhoc_profile }}
+        APP_STORE_PROFILE: ${{ inputs.app_store_profile }}
       run: |
         set -euo pipefail
 
         case "$BUILD_ENV" in
           *-dev)
-            PROFILE_FILE="boss_adhoc.mobileprovision"
+            PROFILE_FILE="$ADHOC_PROFILE"
             PROFILE_KIND="adhoc"
             EXPORT_METHOD="ad-hoc"
             ;;
           *-staging|*-live)
-            PROFILE_FILE="boss_release.mobileprovision"
+            PROFILE_FILE="$APP_STORE_PROFILE"
             PROFILE_KIND="app-store"
             EXPORT_METHOD="app-store-connect"
             ;;
@@ -286,6 +298,11 @@ runs:
             exit 1
             ;;
         esac
+
+        if [[ -z "$PROFILE_FILE" ]]; then
+          echo "::error::Provisioning profile filename is empty."
+          exit 1
+        fi
 
         PROFILE_SOURCE="$PROJECT_PATH/build-templates/ios/provisioning/$PROFILE_FILE"
 
