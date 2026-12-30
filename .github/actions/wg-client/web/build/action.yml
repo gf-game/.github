@@ -115,7 +115,7 @@ runs:
 
     - name: Resolve app SN
       id: app_sn
-      uses: gf-game/.github/.github/actions/util/resolve-app-sn@cd925815cc2ea31c72f036289df7e7ca87bc8e23
+      uses: gf-game/.github/.github/actions/util/resolve-app-sn@3ebf143692ccab63f6144dc024c2109de356945f
       with:
         repository: ${{ github.repository }}
         branch: ${{ steps.resolve-branch-head.outputs.branch_name }}

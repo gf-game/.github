@@ -213,7 +213,7 @@ runs:
 
     - name: Deploy bundles to GCS
       if: steps.meta.outputs.bundle_deploy_type == 'gcs'
-      uses: gf-game/.github/.github/actions/wg-client/data/bundle/deploy-gcs@7f125cf58d728921737ade5368e36c7e99751937
+      uses: gf-game/.github/.github/actions/wg-client/data/bundle/deploy-gcs@3ebf143692ccab63f6144dc024c2109de356945f
       with:
         bucket: ${{ steps.meta.outputs.bundle_gcs_bucket }}
         bundle_registry_sn: ${{ steps.meta.outputs.bundle_registry_sn }}
@@ -243,7 +243,7 @@ runs:
     # The app config goes last: it points clients at the bundles, so they must all be there by the time it's live
     - name: Deploy app config to GCS
       if: steps.meta.outputs.app_config_deploy_type == 'gcs'
-      uses: gf-game/.github/.github/actions/wg-client/data/app-config/deploy-gcs@7f125cf58d728921737ade5368e36c7e99751937
+      uses: gf-game/.github/.github/actions/wg-client/data/app-config/deploy-gcs@3ebf143692ccab63f6144dc024c2109de356945f
       with:
         app_config: ${{ inputs.app_config }}
         bucket: ${{ steps.meta.outputs.app_config_gcs_bucket }}
