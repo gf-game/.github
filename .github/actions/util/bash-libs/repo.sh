@@ -7,7 +7,7 @@ unset _repo_lib_dir
 # Prints '<org>/<repo>' taken from the repository in $VAR_NAME, given either as a URL
 # (e.g. https://github.com/<org>/<repo>) or as '<org>/<repo>' itself.
 # Leading/trailing whitespace, one trailing '/' and then one trailing '.git' are ignored.
-# Neither part contains '/' or ':', so the caller can split the result with "${repo%%/*}" and "${repo#*/}".
+# Neither part contains '/', ':' or whitespace: split the result with "${repo%%/*}" and "${repo#*/}".
 # Fails if the value is empty or isn't in the form http(s)://<host>/<org>/<repo> or <org>/<repo>.
 parse_repo_url() {
     local var_name="$1"
@@ -27,7 +27,7 @@ parse_repo_url() {
 
     # The URL prefix is optional, so a bare '<org>/<repo>' matches too. The parts exclude ':' as well as '/',
     # so a malformed URL such as 'https:/<repo>' can't pass as the bare form with the org 'https:'.
-    local pattern='^(https?://[^/]+/)?([^/:]+)/([^/:]+)$'
+    local pattern='^(https?://[^/[:space:]]+/)?([^/:[:space:]]+)/([^/:[:space:]]+)$'
     if [[ ! "${repo_url}" =~ $pattern ]]; then
         echo "::error::parse_repo_url: ${var_name}='${repo_url}' doesn't match the pattern ${pattern}" >&2
         return 1

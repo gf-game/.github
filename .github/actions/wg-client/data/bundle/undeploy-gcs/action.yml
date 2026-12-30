@@ -15,7 +15,7 @@ inputs:
     description: Name of the GCS bucket holding the bundles (without the gs:// scheme)
     required: true
   repository:
-    description: Repository (owner/name) the apps were built from, as given to ../deploy-gcs
+    description: Repository the apps were built from, as a URL or '<owner>/<repo>', as given to ../deploy-gcs
     required: true
   branch:
     description: Bare name of the branch the apps were built from, as given to ../deploy-gcs
@@ -31,17 +31,21 @@ runs:
         REPOSITORY: ${{ inputs.repository }}
         BRANCH: ${{ inputs.branch }}
         GCS_LIB: ${{ github.action_path }}/../../../../util/bash-libs/gcs.sh
+        REPO_LIB: ${{ github.action_path }}/../../../../util/bash-libs/repo.sh
       run: |
         set -euo pipefail
         source "${GCS_LIB}"
+        source "${REPO_LIB}"
 
         validate_gcs_bucket BUCKET
-        for var_name in REPOSITORY BRANCH; do
-          if [ -z "${!var_name}" ]; then
-            echo "::error::${var_name} is not set" >&2
-            exit 1
-          fi
-        done
+        if [ -z "${BRANCH}" ]; then
+          echo "::error::BRANCH is not set" >&2
+          exit 1
+        fi
+
+        # Normalize the repository (a URL or '<owner>/<repo>') to '<owner>/<repo>', the form
+        # ../deploy-gcs stores in the 'repo' custom metadata
+        REPOSITORY="$(parse_repo_url REPOSITORY)"
 
         # Bundles sit in folders at the bucket root named by their bundle registry SN (a sha256 hex
         # digest), and every object in a folder carries the SN's components as custom metadata (see

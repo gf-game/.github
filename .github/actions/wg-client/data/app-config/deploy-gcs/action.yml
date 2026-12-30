@@ -14,7 +14,8 @@ inputs:
     description: App SN of the app whose config is deployed
     required: true
   repository:
-    description: Repository (owner/name) the app is built from, as hashed into the app SN
+    description: >-
+      Repository the app is built from, as a URL or '<owner>/<repo>'; its '<owner>/<repo>' form is hashed into the app SN
     required: true
   branch:
     description: Bare name of the branch the app is built from, as hashed into the app SN
@@ -71,16 +72,21 @@ runs:
         APP_VERSION: ${{ inputs.app_version }}
         GCS_LIB: ${{ github.action_path }}/../../../../util/bash-libs/gcs.sh
         APP_SN_LIB: ${{ github.action_path }}/../../../../util/bash-libs/app-sn.sh
+        REPO_LIB: ${{ github.action_path }}/../../../../util/bash-libs/repo.sh
       run: |
         set -euo pipefail
         source "${GCS_LIB}"
         source "${APP_SN_LIB}"
+        source "${REPO_LIB}"
 
         validate_gcs_bucket BUCKET
 
+        # Normalize the repository (a URL or '<owner>/<repo>') to '<owner>/<repo>'
+        repository="$(parse_repo_url REPOSITORY)"
+
         # The app SN must be made of the components that become the object's metadata, so the two
         # always agree. It is a sha256 hex digest, so once verified it is used as the object name as-is.
-        expected_app_sn="$(compute_app_sn "${REPOSITORY}" "${BRANCH}" "${COCOS_VERSION}" "${PLATFORM}" "${APP_VERSION}")"
+        expected_app_sn="$(compute_app_sn "${repository}" "${BRANCH}" "${COCOS_VERSION}" "${PLATFORM}" "${APP_VERSION}")"
         if [ "${APP_SN}" != "${expected_app_sn}" ]; then
           echo "::error::app_sn '${APP_SN}' does not match the SN '${expected_app_sn}' computed from" \
             "repository, branch, cocos_version, platform and app_version" >&2
@@ -88,6 +94,7 @@ runs:
         fi
 
         echo "object_name=${APP_SN}" >> "$GITHUB_OUTPUT"
+        echo "repository=${repository}" >> "$GITHUB_OUTPUT"
 
     - name: Assemble and upload app config
       id: upload
@@ -102,7 +109,7 @@ runs:
         BUNDLE_CDN_URL: ${{ inputs.bundle_cdn_url }}
         ENV: ${{ inputs.env }}
         BUNDLE_REGISTRY_SN: ${{ inputs.bundle_registry_sn }}
-        REPOSITORY: ${{ inputs.repository }}
+        REPOSITORY: ${{ steps.resolve.outputs.repository }}
         BRANCH: ${{ inputs.branch }}
         COCOS_VERSION: ${{ inputs.cocos_version }}
         PLATFORM: ${{ inputs.platform }}

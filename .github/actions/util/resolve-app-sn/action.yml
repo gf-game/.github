@@ -1,12 +1,13 @@
 name: Resolve app SN
 description: >
   Compute an app's serial number (SN): the sha256 hex digest of
-  '<repository>|<branch>|<cocos-version>|<platform>|<app-version>'.
+  '<owner>/<repo>|<branch>|<cocos-version>|<platform>|<app-version>'.
   The same inputs always give the same SN
 
 inputs:
   repository:
-    description: Repository (owner/name) the app is built from
+    description: >-
+      Repository the app is built from, as a URL or '<owner>/<repo>'; its '<owner>/<repo>' form is hashed into the SN
     required: true
   branch:
     description: Bare name of the branch the app is built from (no 'refs/heads/' prefix)
@@ -39,9 +40,15 @@ runs:
         PLATFORM: ${{ inputs.platform }}
         APP_VERSION: ${{ inputs.app-version }}
         APP_SN_LIB: ${{ github.action_path }}/../bash-libs/app-sn.sh
+        REPO_LIB: ${{ github.action_path }}/../bash-libs/repo.sh
       run: |
+        set -euo pipefail
         source "$APP_SN_LIB"
+        source "$REPO_LIB"
 
-        app_sn="$(compute_app_sn "${REPOSITORY}" "${BRANCH}" "${COCOS_VERSION}" "${PLATFORM}" "${APP_VERSION}")"
+        # Normalize the repository (a URL or '<owner>/<repo>') to '<owner>/<repo>'
+        repository="$(parse_repo_url REPOSITORY)"
+
+        app_sn="$(compute_app_sn "${repository}" "${BRANCH}" "${COCOS_VERSION}" "${PLATFORM}" "${APP_VERSION}")"
 
         echo "value=$app_sn" >> "$GITHUB_OUTPUT"

@@ -11,7 +11,7 @@ inputs:
     description: Name of the GCS bucket holding the app configs (without the gs:// scheme)
     required: true
   repository:
-    description: Repository (owner/name) the apps were built from, as given to ../deploy-gcs
+    description: Repository the apps were built from, as a URL or '<owner>/<repo>', as given to ../deploy-gcs
     required: true
   branch:
     description: Bare name of the branch the apps were built from, as given to ../deploy-gcs
@@ -27,17 +27,21 @@ runs:
         REPOSITORY: ${{ inputs.repository }}
         BRANCH: ${{ inputs.branch }}
         GCS_LIB: ${{ github.action_path }}/../../../../util/bash-libs/gcs.sh
+        REPO_LIB: ${{ github.action_path }}/../../../../util/bash-libs/repo.sh
       run: |
         set -euo pipefail
         source "${GCS_LIB}"
+        source "${REPO_LIB}"
 
         validate_gcs_bucket BUCKET
-        for var_name in REPOSITORY BRANCH; do
-          if [ -z "${!var_name}" ]; then
-            echo "::error::${var_name} is not set" >&2
-            exit 1
-          fi
-        done
+        if [ -z "${BRANCH}" ]; then
+          echo "::error::BRANCH is not set" >&2
+          exit 1
+        fi
+
+        # Normalize the repository (a URL or '<owner>/<repo>') to '<owner>/<repo>', the form
+        # ../deploy-gcs stores in the 'repo' custom metadata
+        REPOSITORY="$(parse_repo_url REPOSITORY)"
 
         # App configs sit at the bucket root ('*' doesn't cross '/'), named by their app SN (a sha256
         # hex digest) and carrying the SN's components as custom metadata (see ../deploy-gcs).
