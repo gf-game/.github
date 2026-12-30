@@ -1,0 +1,78 @@
+name: Deploy native client's app config and remote bundles
+
+on:
+  workflow_call:
+    inputs:
+      host_label:
+        description: Label of the self-hosted runner this workflow runs on
+        type: string
+        required: true
+      deploy_env:
+        description: Environment this workflow is gonna deploy into
+        type: string
+        required: true
+      bundle_artifact_name:
+        description: Name of workflow artifact containing native client's remote bundles
+        type: string
+        required: true
+      src_branch:
+        description: "Resolved source branch name"
+        type: string
+        required: true
+      app_version:
+        description: "Application version"
+        type: string
+        required: true
+      app_sn:
+        description: "Resolved application serial number"
+        type: string
+        required: true
+      target_platform:
+        description: "Cocos build platform identifier"
+        type: string
+        required: true
+      cocos_version:
+        description: "Cocos Creator version read from package.json"
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  packages: read
+  id-token: write
+
+concurrency:
+  group: deploy-native-client-data-${{ inputs.app_sn }}-${{ inputs.deploy_env }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: [self-hosted, "${{inputs.host_label}}", Linux]
+    environment:
+      name: ${{ inputs.deploy_env }}
+      deployment: true
+    steps:
+      - name: Deploy client data
+        uses: gf-game/.github/.github/actions/wg-client/data/deploy@3f0f5f0531623ce98ec441bca01d705c204f21a7
+        with:
+          bundle_cdn_url: ${{ vars.BUNDLE_CDN_URL }}
+          bundle_gcs_bucket: ${{ vars.BUNDLE_GCS_BUCKET }}
+          bundle_root: ${{ vars.BUNDLE_ROOT }}
+          bundle_link_root: ${{ vars.BUNDLE_LINK_ROOT }}
+          bundle_artifact_name: ${{ inputs.bundle_artifact_name }}
+          app_config: ${{ vars.APP_CONFIG }}
+          app_config_gcs_bucket: ${{ vars.APP_CONFIG_GCS_BUCKET }}
+          app_config_url: ${{ vars.APP_CONFIG_URL }}
+          app_config_root: ${{ vars.APP_CONFIG_ROOT }}
+          app_config_link_root: ${{ vars.APP_CONFIG_LINK_ROOT }}
+          portal_url: ${{ vars.PORTAL_URL }}
+          game_server_url: ${{ vars.GAME_SERVER_URL }}
+          gcp_workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          gcp_service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          env_name: ${{ inputs.deploy_env }}
+          src_repo: ${{ github.repository }}
+          src_branch: ${{ inputs.src_branch }}
+          cocos_version: ${{ inputs.cocos_version }}
+          target_platform: ${{ inputs.target_platform }}
+          app_version: ${{ inputs.app_version }}
+          app_sn: ${{ inputs.app_sn }}

@@ -23,6 +23,7 @@ on:
 permissions:
   contents: read
   packages: read
+  id-token: write
 
 concurrency:
   group: deploy-self-hosted-wg-web-client-${{ inputs.image_tag }}-${{ inputs.deploy_env }}
@@ -45,58 +46,64 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Resolve metadata
-        id: metadata
-        uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/resolve-metadata@098bfe665c2c2155900b1c87c5bed145f4c21244
+      - name: Fetch image info
+        id: image-info
+        uses: gf-game/.github/.github/actions/wg-client/web/fetch-image-info@3f0f5f0531623ce98ec441bca01d705c204f21a7
         with:
           image_tag: ${{ inputs.image_tag }}
-          env_name: ${{ inputs.deploy_env }}
-          web_deploy_file_root: ${{ vars.WEB_DEPLOY_FILE_ROOT }}
+
+      - name: Deploy client data
+        uses: gf-game/.github/.github/actions/wg-client/data/deploy@3f0f5f0531623ce98ec441bca01d705c204f21a7
+        with:
+          bundle_cdn_url: ${{ vars.BUNDLE_CDN_URL }}
+          bundle_gcs_bucket: ${{ vars.BUNDLE_GCS_BUCKET }}
           bundle_root: ${{ vars.BUNDLE_ROOT }}
           bundle_link_root: ${{ vars.BUNDLE_LINK_ROOT }}
+          bundle_artifact_name: ${{ inputs.bundle_artifact_name }}
+          app_config: ${{ vars.APP_CONFIG }}
+          app_config_gcs_bucket: ${{ vars.APP_CONFIG_GCS_BUCKET }}
+          app_config_url: ${{ vars.APP_CONFIG_URL }}
           app_config_root: ${{ vars.APP_CONFIG_ROOT }}
           app_config_link_root: ${{ vars.APP_CONFIG_LINK_ROOT }}
-          nginx_conf_root: ${{ vars.NGINX_CONF_ROOT }}
           portal_url: ${{ vars.PORTAL_URL }}
           game_server_url: ${{ vars.GAME_SERVER_URL }}
-          bundle_cdn_url: ${{ vars.BUNDLE_CDN_URL }}
-          server_domain_suffix: ${{ vars.SERVER_DOMAIN_SUFFIX }}
-          app_config: ${{ vars.APP_CONFIG }}
-          nginx_server_config_template: ${{ vars.NGINX_SERVER_CONFIG_TEMPLATE }}
+          gcp_workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          gcp_service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+          env_name: ${{ inputs.deploy_env }}
+          src_repo: ${{ steps.image-info.outputs.src_repo }}
+          src_branch: ${{ steps.image-info.outputs.src_branch }}
+          cocos_version: ${{ steps.image-info.outputs.cocos_version }}
+          target_platform: ${{ steps.image-info.outputs.target_platform }}
+          app_version: ${{ steps.image-info.outputs.app_version }}
+          app_sn: ${{ steps.image-info.outputs.app_sn }}
 
       - name: Prepare deployment files
         id: files
-        uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/prepare-files@6463ed9c50354f64c5ea3466fbb417ed894a164d
+        uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/prepare-files@3f0f5f0531623ce98ec441bca01d705c204f21a7
         with:
           image_tag: ${{ inputs.image_tag }}
-          deploy_file_dir: ${{ steps.metadata.outputs.deploy_file_dir }}
-
-      - name: Deploy
-        uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/deploy@79d7e54f28e1d1fd22590caf2711bf4b7c9fb11b
-        with:
-          project_name: ${{ steps.metadata.outputs.project_name }}
-          compose_file: ${{ steps.files.outputs.compose_file }}
-          dot_env_file: ${{ steps.files.outputs.env_file }}
-          deploy_file_dir: ${{ steps.metadata.outputs.deploy_file_dir }}
+          deploy_file_root: ${{ vars.WEB_DEPLOY_FILE_ROOT }}
           env_name: ${{ inputs.deploy_env }}
-          env_slug: ${{ steps.metadata.outputs.env_slug }}
-          repo_slug: ${{ steps.metadata.outputs.repo_slug }}
-          branch_name: ${{ steps.metadata.outputs.branch_name }}
-          branch_slug: ${{ steps.metadata.outputs.branch_slug }}
-          cocos_version: ${{ steps.metadata.outputs.cocos_version }}
-          platform: ${{ steps.metadata.outputs.platform }}
-          app_version: ${{ steps.metadata.outputs.app_version }}
-          bundle_root: ${{ steps.metadata.outputs.bundle_root }}
-          bundle_link_root: ${{ steps.metadata.outputs.bundle_link_root }}
-          bundle_registry_sn: ${{ steps.metadata.outputs.bundle_registry_sn }}
-          bundle_artifact_name: ${{ inputs.bundle_artifact_name }}
-          app_sn: ${{ steps.metadata.outputs.app_sn }}
-          app_config: ${{ steps.metadata.outputs.app_config }}
-          app_config_link_root: ${{ steps.metadata.outputs.app_config_link_root }}
-          app_config_root: ${{ steps.metadata.outputs.app_config_root }}
-          portal_url: ${{ steps.metadata.outputs.portal_url }}
-          game_server_url: ${{ steps.metadata.outputs.game_server_url }}
-          bundle_cdn_url: ${{ steps.metadata.outputs.bundle_cdn_url }}
-          nginx_server_config_template: ${{ steps.metadata.outputs.nginx_server_config_template }}
-          server_domain_suffix: ${{ steps.metadata.outputs.server_domain_suffix }}
-          nginx_conf_root: ${{ steps.metadata.outputs.nginx_conf_root }}
+          src_branch: ${{ steps.image-info.outputs.src_branch }}
+
+      - name: Deploy web client container
+        id: container
+        uses: gf-game/.github/.github/actions/wg-client/web/self-hosted/deploy-container@3f0f5f0531623ce98ec441bca01d705c204f21a7
+        with:
+          env_name: ${{ inputs.deploy_env }}
+          src_repo: ${{ steps.image-info.outputs.src_repo }}
+          src_branch: ${{ steps.image-info.outputs.src_branch }}
+          compose_file: ${{ steps.files.outputs.compose_file }}
+          env_file: ${{ steps.files.outputs.env_file }}
+          deploy_file_dir: ${{ steps.files.outputs.deploy_file_dir }}
+
+      - name: Deploy web client container's reverse proxy
+        uses: gf-game/.github/.github/actions/self-hosted/deploy-nginx-reverse-proxy@3f0f5f0531623ce98ec441bca01d705c204f21a7
+        with:
+          nginx_server_config_template: ${{ vars.NGINX_SERVER_CONFIG_TEMPLATE }}
+          nginx_conf_root: ${{ vars.NGINX_CONF_ROOT }}
+          server_domain_suffix: ${{ vars.SERVER_DOMAIN_SUFFIX }}
+          src_repo: ${{ steps.image-info.outputs.src_repo }}
+          env_name: ${{ inputs.deploy_env }}
+          src_branch: ${{ steps.image-info.outputs.src_branch }}
+          upstream_port: ${{ steps.container.outputs.host_port }}
