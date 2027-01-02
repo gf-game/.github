@@ -211,6 +211,17 @@ remove_reverse_proxy_server() {
     sudo nginx -s reload || return 1
 }
 
+# Usage: if has_ssl_certificate <domain>; then ...
+# Succeeds if the host has a certbot certificate lineage named <domain>.
+# Fails if it has none, or <domain> isn't a valid DNS name.
+has_ssl_certificate() {
+    local domain="$1"
+    validate_domain_name domain || return 1
+
+    # certbot keeps one renewal config per lineage, named after it
+    sudo test -e "/etc/letsencrypt/renewal/${domain}.conf"
+}
+
 # Usage: delete_ssl_certificate <domain>
 # Delete the certbot certificate lineage named <domain>, with its renewal config, so certbot's renewal
 # timer stops renewing it. Does nothing if there is no such lineage.
@@ -222,8 +233,7 @@ delete_ssl_certificate() {
     local domain="$1"
     validate_domain_name domain || return 1
 
-    # certbot keeps one renewal config per lineage, named after it
-    if ! sudo test -e "/etc/letsencrypt/renewal/${domain}.conf"; then
+    if ! has_ssl_certificate "${domain}"; then
         echo "No SSL certificate of ${domain} to delete"
         return 0
     fi
