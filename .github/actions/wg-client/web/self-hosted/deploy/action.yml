@@ -72,7 +72,7 @@ inputs:
     description: URL template of the bundle CDN to add to the app config
     required: true
   nginx_server_config_template:
-    description: Template of the nginx server block config, see self-hosted/deploy-nginx-reverse-proxy for its placeholders
+    description: Template of the nginx server block config, see self-hosted/reverse-proxy/plain/deploy for its placeholders
     required: true
   server_domain_suffix:
     description: Domain suffix appended to the branch/env/repo subdomain

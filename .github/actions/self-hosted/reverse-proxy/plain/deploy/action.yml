@@ -1,9 +1,9 @@
 name: Deploy nginx reverse proxy
 description: >
   Write an nginx server block from the template routing the deployment's server domain to a host port,
-  and reload nginx. Plain HTTP: no certificate is issued (see self-hosted/deploy-nginx-ssl-reverse-proxy
+  and reload nginx. Plain HTTP: no certificate is issued (see self-hosted/reverse-proxy/ssl/deploy
   for HTTPS). Both variants write the same server block file, so undeploy with the variant that deployed:
-  self-hosted/undeploy-nginx-reverse-proxy doesn't delete the certificate of an SSL deployment
+  self-hosted/reverse-proxy/plain/undeploy doesn't delete the certificate of an SSL deployment
 
 inputs:
   nginx_server_config_template:
@@ -53,12 +53,12 @@ runs:
         ENV_NAME: ${{ inputs.env_name }}
         SRC_BRANCH: ${{ inputs.src_branch }}
         UPSTREAM_PORT: ${{ inputs.upstream_port }}
-        PATH_LIB: ${{ github.action_path }}/../../util/bash-libs/path.sh
-        STRING_LIB: ${{ github.action_path }}/../../util/bash-libs/string.sh
-        REPO_LIB: ${{ github.action_path }}/../../util/bash-libs/repo.sh
-        LOCK_LIB: ${{ github.action_path }}/../../util/bash-libs/lock.sh
-        DEPLOYMENT_LIB: ${{ github.action_path }}/../../util/bash-libs/deployment.sh
-        NGINX_LIB: ${{ github.action_path }}/../../util/bash-libs/nginx.sh
+        PATH_LIB: ${{ github.action_path }}/../../../../util/bash-libs/path.sh
+        STRING_LIB: ${{ github.action_path }}/../../../../util/bash-libs/string.sh
+        REPO_LIB: ${{ github.action_path }}/../../../../util/bash-libs/repo.sh
+        LOCK_LIB: ${{ github.action_path }}/../../../../util/bash-libs/lock.sh
+        DEPLOYMENT_LIB: ${{ github.action_path }}/../../../../util/bash-libs/deployment.sh
+        NGINX_LIB: ${{ github.action_path }}/../../../../util/bash-libs/nginx.sh
       run: |
         source "${PATH_LIB}"
         source "${STRING_LIB}"
@@ -89,7 +89,7 @@ runs:
 
         # 'nginx -t' tests every config on the host, so a concurrent job's half-written or broken config would
         # fail it and make this job roll back a good config. Hold the host's nginx lock, also taken by
-        # self-hosted/undeploy-nginx-reverse-proxy and the SSL variants, through the reload.
+        # self-hosted/reverse-proxy/plain/undeploy and the SSL variants, through the reload.
         acquire_host_lock nginx-conf 300
 
         configure_reverse_proxy_server "${conf_file}" "${nginx_conf}" "${server_domain}" "${branch_slug}.${env_slug}.${repo_slug}."
