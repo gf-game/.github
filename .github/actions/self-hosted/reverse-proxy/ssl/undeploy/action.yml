@@ -9,14 +9,14 @@ inputs:
   nginx_conf_root:
     description: Directory on the deploy host holding nginx server block configs
     required: true
-  repo_slug:
-    description: Slug ([a-z0-9-] only) of the source repository
+  src_repo:
+    description: Source repository (<owner>/<repo>); the server block's file name uses the slug of <repo>
     required: true
-  env_slug:
-    description: Slug ([a-z0-9-] only) of the environment being undeployed from
+  env_name:
+    description: Name of the environment being undeployed from; the server block's file name uses its slug
     required: true
-  branch_slug:
-    description: Slug ([a-z0-9-] only) of the source branch
+  src_branch:
+    description: Name of the source branch; the server block's file name uses its slug
     required: true
 
 runs:
@@ -26,25 +26,30 @@ runs:
       shell: bash
       env:
         NGINX_CONF_ROOT: ${{ inputs.nginx_conf_root }}
-        REPO_SLUG: ${{ inputs.repo_slug }}
-        ENV_SLUG: ${{ inputs.env_slug }}
-        BRANCH_SLUG: ${{ inputs.branch_slug }}
+        SRC_REPO: ${{ inputs.src_repo }}
+        ENV_NAME: ${{ inputs.env_name }}
+        SRC_BRANCH: ${{ inputs.src_branch }}
         PATH_LIB: ${{ github.action_path }}/../../../../util/bash-libs/path.sh
         STRING_LIB: ${{ github.action_path }}/../../../../util/bash-libs/string.sh
+        REPO_LIB: ${{ github.action_path }}/../../../../util/bash-libs/repo.sh
         LOCK_LIB: ${{ github.action_path }}/../../../../util/bash-libs/lock.sh
         DEPLOYMENT_LIB: ${{ github.action_path }}/../../../../util/bash-libs/deployment.sh
         NGINX_LIB: ${{ github.action_path }}/../../../../util/bash-libs/nginx.sh
       run: |
         source "${PATH_LIB}"
         source "${STRING_LIB}"
+        source "${REPO_LIB}"
         source "${LOCK_LIB}"
         source "${DEPLOYMENT_LIB}"
         source "${NGINX_LIB}"
 
-        # Same path self-hosted/reverse-proxy/ssl/deploy writes; get_nginx_conf_file fails unless the slugs
-        # are strict slugs, so the path can't reach outside the conf root. Resolved before taking the lock, so bad
-        # input fails fast.
-        conf_file="$(get_nginx_conf_file "${NGINX_CONF_ROOT}" "${REPO_SLUG}" "${ENV_SLUG}" "${BRANCH_SLUG}")"
+        # Same path self-hosted/reverse-proxy/ssl/deploy writes, so slugify the same way it does. Slugs hold only
+        # [a-z0-9-], so the path can't reach outside the conf root. Resolved before taking the lock, so bad input
+        # fails fast.
+        repo_slug="$(slugify_repo_name SRC_REPO)"
+        env_slug="$(slugify ENV_NAME)"
+        branch_slug="$(slugify SRC_BRANCH)"
+        conf_file="$(get_nginx_conf_file "${NGINX_CONF_ROOT}" "${repo_slug}" "${env_slug}" "${branch_slug}")"
 
         # Same host-wide lock as self-hosted/reverse-proxy/ssl/deploy, held by this shell from reading the
         # server block through deleting its certificate: a concurrent deploy can't rewrite the server block between
@@ -63,8 +68,8 @@ runs:
 
           # Delete only a certificate of this deployment's own subdomain, as
           # self-hosted/reverse-proxy/ssl/deploy does
-          if [[ "${server_domain}" != "${BRANCH_SLUG}.${ENV_SLUG}.${REPO_SLUG}."* ]]; then
-            echo "::warning::${conf_file} serves ${server_domain}, not a subdomain of '${BRANCH_SLUG}.${ENV_SLUG}.${REPO_SLUG}', so its SSL certificate won't be deleted"
+          if [[ "${server_domain}" != "${branch_slug}.${env_slug}.${repo_slug}."* ]]; then
+            echo "::warning::${conf_file} serves ${server_domain}, not a subdomain of '${branch_slug}.${env_slug}.${repo_slug}', so its SSL certificate won't be deleted"
             server_domain=''
           fi
         fi
