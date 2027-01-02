@@ -3,9 +3,9 @@ description: >
   Write an nginx server block from the template routing the deployment's server domain to a host port,
   and reload nginx. The template decides the variant: one using the SSL certificate placeholders is
   deployed with self-hosted/reverse-proxy/ssl/deploy, which issues a certificate, any other with
-  self-hosted/reverse-proxy/plain/deploy. Undeploy with self-hosted/reverse-proxy/ssl/undeploy whichever
-  variant was deployed: it also handles a plain deployment, and deletes the certificate left behind by
-  a deployment that switched from SSL to plain
+  self-hosted/reverse-proxy/plain/deploy. Undeploy with self-hosted/reverse-proxy/undeploy, which picks
+  the variant from the deployed server block, and also deletes the certificate left behind by a
+  deployment that switched from SSL to plain
 
 inputs:
   nginx_server_config_template:

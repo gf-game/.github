@@ -1,0 +1,99 @@
+name: Undeploy nginx reverse proxy of either type
+description: >
+  Remove the nginx server block self-hosted/reverse-proxy/deploy wrote for the repo/env/branch,
+  '<nginx-conf-root>/<repo-slug>_<env-slug>_<branch-slug>.conf', and reload nginx. The deployed server
+  block decides the variant: one using an SSL certificate, or whose domain still has a certificate left
+  behind by a deployment that switched from SSL to plain, is undeployed with
+  self-hosted/reverse-proxy/ssl/undeploy, which also deletes the certificate, any other with
+  self-hosted/reverse-proxy/plain/undeploy. Run the deploys and undeploys of a branch in one concurrency
+  group: a deploy switching it to SSL between the decision and the removal would leave its certificate behind
+
+inputs:
+  nginx_conf_root:
+    description: Directory on the deploy host holding nginx server block configs
+    required: true
+  src_repo:
+    description: Source repository (<owner>/<repo>); the server block's file name uses the slug of <repo>
+    required: true
+  env_name:
+    description: Name of the environment being undeployed from; the server block's file name uses its slug
+    required: true
+  src_branch:
+    description: Name of the source branch; the server block's file name uses its slug
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve reverse proxy type
+      id: type
+      shell: bash
+      env:
+        NGINX_CONF_ROOT: ${{ inputs.nginx_conf_root }}
+        SRC_REPO: ${{ inputs.src_repo }}
+        ENV_NAME: ${{ inputs.env_name }}
+        SRC_BRANCH: ${{ inputs.src_branch }}
+        PATH_LIB: ${{ github.action_path }}/../../../util/bash-libs/path.sh
+        STRING_LIB: ${{ github.action_path }}/../../../util/bash-libs/string.sh
+        REPO_LIB: ${{ github.action_path }}/../../../util/bash-libs/repo.sh
+        LOCK_LIB: ${{ github.action_path }}/../../../util/bash-libs/lock.sh
+        DEPLOYMENT_LIB: ${{ github.action_path }}/../../../util/bash-libs/deployment.sh
+        NGINX_LIB: ${{ github.action_path }}/../../../util/bash-libs/nginx.sh
+      run: |
+        source "${PATH_LIB}"
+        source "${STRING_LIB}"
+        source "${REPO_LIB}"
+        source "${LOCK_LIB}"
+        source "${DEPLOYMENT_LIB}"
+        source "${NGINX_LIB}"
+
+        # Same path the deploy and undeploy variants use, so slugify the same way they do. Resolved before taking
+        # the lock, so bad input fails fast.
+        repo_slug="$(slugify_repo_name SRC_REPO)"
+        env_slug="$(slugify ENV_NAME)"
+        branch_slug="$(slugify SRC_BRANCH)"
+        conf_file="$(get_nginx_conf_file "${NGINX_CONF_ROOT}" "${repo_slug}" "${env_slug}" "${branch_slug}")"
+
+        # Same host-wide lock as the deploy variants, so a config a concurrent deploy is still writing is never
+        # read. Released when this step ends: the undeploy below takes it again.
+        acquire_host_lock nginx-conf 300
+
+        # With no server block, plain/undeploy still reloads nginx, in case an earlier run removed the server
+        # block but failed to reload
+        ssl=false
+        if sudo test -e "${conf_file}"; then
+          # Assigned on its own, so a failed read stops the step before anything is removed
+          conf="$(sudo cat -- "${conf_file}")"
+
+          # Matches a commented-out directive too: self-hosted/reverse-proxy/deploy issues a certificate for a
+          # template using the placeholders anywhere, and ssl/undeploy skips a certificate that doesn't exist
+          if grep -Eq '(^|[^A-Za-z0-9_])ssl_certificate(_key)?[[:space:]]' <<< "${conf}"; then
+            echo "${conf_file} uses an SSL certificate"
+            ssl=true
+          elif ! server_domain="$(get_server_domain_from_conf "${conf_file}" 2> /dev/null)"; then
+            echo "::warning::Couldn't read the domain ${conf_file} serves, so an SSL certificate left behind by an earlier SSL deployment, if any, won't be deleted"
+          elif has_ssl_certificate "${server_domain}"; then
+            echo "${conf_file} is plain, but ${server_domain} still has an SSL certificate"
+            ssl=true
+          fi
+        fi
+
+        echo "ssl=${ssl}" >> "$GITHUB_OUTPUT"
+
+    - name: Undeploy plain reverse proxy server
+      if: steps.type.outputs.ssl == 'false'
+      uses: gf-game/.github/.github/actions/self-hosted/reverse-proxy/plain/undeploy@b3ce0ba8d4aa6cb8a15a14aca7f29c2c5cbeacf1
+      with:
+        nginx_conf_root: ${{ inputs.nginx_conf_root }}
+        src_repo: ${{ inputs.src_repo }}
+        env_name: ${{ inputs.env_name }}
+        src_branch: ${{ inputs.src_branch }}
+
+    - name: Undeploy SSL reverse proxy server
+      if: steps.type.outputs.ssl == 'true'
+      uses: gf-game/.github/.github/actions/self-hosted/reverse-proxy/ssl/undeploy@b3ce0ba8d4aa6cb8a15a14aca7f29c2c5cbeacf1
+      with:
+        nginx_conf_root: ${{ inputs.nginx_conf_root }}
+        src_repo: ${{ inputs.src_repo }}
+        env_name: ${{ inputs.env_name }}
+        src_branch: ${{ inputs.src_branch }}
