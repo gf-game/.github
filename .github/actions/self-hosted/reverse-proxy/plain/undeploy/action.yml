@@ -1,0 +1,58 @@
+name: Undeploy nginx reverse proxy
+description: >
+  Remove the nginx server block self-hosted/reverse-proxy/plain/deploy wrote for the repo/env/branch,
+  '<nginx-conf-root>/<repo-slug>_<env-slug>_<branch-slug>.conf', then reload nginx. Deletes no
+  certificate: undeploy an SSL deployment with self-hosted/reverse-proxy/ssl/undeploy instead,
+  or its certificate is left behind and keeps renewing
+
+inputs:
+  nginx_conf_root:
+    description: Directory on the deploy host holding nginx server block configs
+    required: true
+  src_repo:
+    description: Source repository (<owner>/<repo>); the server block's file name uses the slug of <repo>
+    required: true
+  env_name:
+    description: Name of the environment being undeployed from; the server block's file name uses its slug
+    required: true
+  src_branch:
+    description: Name of the source branch; the server block's file name uses its slug
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Undeploy reverse proxy server
+      shell: bash
+      env:
+        NGINX_CONF_ROOT: ${{ inputs.nginx_conf_root }}
+        SRC_REPO: ${{ inputs.src_repo }}
+        ENV_NAME: ${{ inputs.env_name }}
+        SRC_BRANCH: ${{ inputs.src_branch }}
+        PATH_LIB: ${{ github.action_path }}/../../../../util/bash-libs/path.sh
+        STRING_LIB: ${{ github.action_path }}/../../../../util/bash-libs/string.sh
+        REPO_LIB: ${{ github.action_path }}/../../../../util/bash-libs/repo.sh
+        LOCK_LIB: ${{ github.action_path }}/../../../../util/bash-libs/lock.sh
+        DEPLOYMENT_LIB: ${{ github.action_path }}/../../../../util/bash-libs/deployment.sh
+        NGINX_LIB: ${{ github.action_path }}/../../../../util/bash-libs/nginx.sh
+      run: |
+        source "${PATH_LIB}"
+        source "${STRING_LIB}"
+        source "${REPO_LIB}"
+        source "${LOCK_LIB}"
+        source "${DEPLOYMENT_LIB}"
+        source "${NGINX_LIB}"
+
+        # Same path self-hosted/reverse-proxy/plain/deploy writes, so slugify the same way it does. Slugs hold only
+        # [a-z0-9-], so the path can't reach outside the conf root. Resolved before taking the lock, so bad input
+        # fails fast.
+        repo_slug="$(slugify_repo_name SRC_REPO)"
+        env_slug="$(slugify ENV_NAME)"
+        branch_slug="$(slugify SRC_BRANCH)"
+        conf_file="$(get_nginx_conf_file "${NGINX_CONF_ROOT}" "${repo_slug}" "${env_slug}" "${branch_slug}")"
+
+        # Same host-wide lock as self-hosted/reverse-proxy/plain/deploy, so a concurrent deploy's half-written
+        # or broken config can't fail this 'nginx -t', held from the removal through the reload
+        acquire_host_lock nginx-conf 300
+
+        remove_reverse_proxy_server "${conf_file}"
