@@ -1,0 +1,95 @@
+name: Deploy nginx reverse proxy from template
+description: >
+  Write an nginx server block from the template routing the deployment's server domain to a host port,
+  and reload nginx. The template decides the variant: one using the SSL certificate placeholders is
+  deployed with self-hosted/reverse-proxy/ssl/deploy, which issues a certificate, any other with
+  self-hosted/reverse-proxy/plain/deploy. Undeploy with self-hosted/reverse-proxy/ssl/undeploy whichever
+  variant was deployed: it also handles a plain deployment, and deletes the certificate left behind by
+  a deployment that switched from SSL to plain
+
+inputs:
+  nginx_server_config_template:
+    description: >
+      Template of the nginx server block config. Each placeholder is replaced with its value:
+      '{{server_domain}}' the server domain, '{{upstream_port}}' the upstream port, and, for SSL only,
+      '{{ssl_certificate}}' and '{{ssl_certificate_key}}' the paths of the certificate chain and its
+      private key. Use both SSL placeholders to deploy an SSL reverse proxy, or neither to deploy a plain
+      one. The other placeholders must be used, and no other '{{...}}' may appear
+    required: true
+  nginx_conf_root:
+    description: Directory on the deploy host holding nginx server block configs
+    required: true
+  server_domain_suffix:
+    description: Domain suffix appended to the branch/env/repo subdomain
+    required: true
+  src_repo:
+    description: Source repository (<owner>/<repo>); the subdomain uses the slug of <repo>
+    required: true
+  env_name:
+    description: Name of the environment being deployed into; the subdomain uses its slug
+    required: true
+  src_branch:
+    description: Name of the source branch; the subdomain uses its slug
+    required: true
+  upstream_port:
+    description: Host port the server block proxies to
+    required: true
+
+outputs:
+  server_domain:
+    description: Domain the server block serves
+    value: ${{ steps.ssl.outputs.server_domain || steps.plain.outputs.server_domain }}
+  conf_file:
+    description: Path of the written nginx server block config on the deploy host
+    value: ${{ steps.ssl.outputs.conf_file || steps.plain.outputs.conf_file }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve reverse proxy type
+      id: type
+      shell: bash
+      env:
+        NGINX_SERVER_CONFIG_TEMPLATE: ${{ inputs.nginx_server_config_template }}
+      run: |
+        has_cert=false
+        has_key=false
+        if [[ "${NGINX_SERVER_CONFIG_TEMPLATE}" == *'{{ssl_certificate}}'* ]]; then has_cert=true; fi
+        if [[ "${NGINX_SERVER_CONFIG_TEMPLATE}" == *'{{ssl_certificate_key}}'* ]]; then has_key=true; fi
+
+        # Checked here because ssl/deploy renders the template only after issuing the certificate, so it would
+        # leave an unused certificate behind
+        if [ "${has_cert}" != "${has_key}" ]; then
+          missing='{{ssl_certificate}}'
+          if [ "${has_key}" = false ]; then missing='{{ssl_certificate_key}}'; fi
+          echo "::error::nginx_server_config_template doesn't use the placeholder ${missing}: use both SSL placeholders for an SSL reverse proxy, or neither for a plain one"
+          exit 1
+        fi
+
+        echo "ssl=${has_cert}" >> "$GITHUB_OUTPUT"
+
+    - name: Deploy plain reverse proxy server
+      id: plain
+      if: steps.type.outputs.ssl == 'false'
+      uses: gf-game/.github/.github/actions/self-hosted/reverse-proxy/plain/deploy@b3ce0ba8d4aa6cb8a15a14aca7f29c2c5cbeacf1
+      with:
+        nginx_server_config_template: ${{ inputs.nginx_server_config_template }}
+        nginx_conf_root: ${{ inputs.nginx_conf_root }}
+        server_domain_suffix: ${{ inputs.server_domain_suffix }}
+        src_repo: ${{ inputs.src_repo }}
+        env_name: ${{ inputs.env_name }}
+        src_branch: ${{ inputs.src_branch }}
+        upstream_port: ${{ inputs.upstream_port }}
+
+    - name: Deploy SSL reverse proxy server
+      id: ssl
+      if: steps.type.outputs.ssl == 'true'
+      uses: gf-game/.github/.github/actions/self-hosted/reverse-proxy/ssl/deploy@b3ce0ba8d4aa6cb8a15a14aca7f29c2c5cbeacf1
+      with:
+        nginx_server_config_template: ${{ inputs.nginx_server_config_template }}
+        nginx_conf_root: ${{ inputs.nginx_conf_root }}
+        server_domain_suffix: ${{ inputs.server_domain_suffix }}
+        src_repo: ${{ inputs.src_repo }}
+        env_name: ${{ inputs.env_name }}
+        src_branch: ${{ inputs.src_branch }}
+        upstream_port: ${{ inputs.upstream_port }}
